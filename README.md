@@ -117,7 +117,7 @@ PY
 
 - **Header**: a shape-morphing logo, the overall status, and when the last check ran. The refresh button at the top right runs a fresh check.
 - **Desktop App and CLI cards**: installed vs. latest version. When an update is available the card is tinted and an **Update** button appears. Each update asks for confirmation in a dialog, then shows a wavy progress bar and the elapsed time. The CLI card is hidden when `agy` is not installed.
-- **Notify on every startup** switch and a collapsible **Activity log**. When something fails, the log row's subtitle turns red.
+- **Notify on every startup** and **In-app update badge** switches, plus a collapsible **Activity log**. When something fails, the log row's subtitle turns red.
 - **Footer**: the plugin version and commit. A dot on the puzzle icon means a newer plugin is on GitHub; click the icon to open the plugin panel and update from there.
 
 Clicks and state changes never resize the layout. The panel opens immediately with live local versions overlaid on the cached remote status, then refreshes from remote in the background. Updating the Desktop App from the panel automatically reopens Antigravity after `pkexec` completes.
@@ -130,7 +130,8 @@ When the Sidecar starts, it runs a quiet check and may show a desktop notificati
 - **Notify on every startup** on: always notify at startup, with either "Updates available" or "Up to date".
 - Plugin updates never trigger notifications; they only show as the footer badge.
 - The refresh button in the panel never sends a notification.
-- Antigravity has no Sidecar API for in-app badges, so notifications need a running notification daemon (GNOME, KDE, and XFCE ship one). Without it, checks still work and only the notification is skipped.
+- **In-app update badge** on (default): when Antigravity runs with CDP enabled (the default `--remote-debugging-port=0`), the Sidecar reads `~/.config/Antigravity/DevToolsActivePort` and shows a compact, draggable, dismissible floating reminder pill in the corner of the main window whenever App or CLI updates are available. Click the pill to inspect version details (or focus the panel if open); dismiss hides it until a newer version arrives. If CDP is disabled (`--no-cdp`), the badge is silently skipped and desktop notifications still work.
+- Desktop notifications require `notify-send` and a running notification daemon (GNOME, KDE, and XFCE ship one). Without it, checks and the in-app badge still work and only `notify-send` is skipped.
 
 ## Command-line updates
 

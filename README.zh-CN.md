@@ -117,7 +117,7 @@ PY
 
 - **顶部**：会变形的 logo、总体状态和上次检查时间。右上角的刷新按钮用于重新检查。
 - **Desktop App 和 CLI 卡片**：显示已安装版本和最新版本。有更新时卡片变色，并出现 **Update** 按钮。每次更新前都会弹出对话框确认，执行时显示波浪进度条和已用时间。未安装 `agy` 时不显示 CLI 卡片。
-- **Notify on every startup** 开关和可展开的 **Activity log**。出错时日志那一行的副标题会变红。
+- **Notify on every startup**、**In-app update badge** 开关和可展开的 **Activity log**。出错时日志那一行的副标题会变红。
 - **页脚**：插件版本和 commit。拼图图标上出现小红点，表示 GitHub 上有新版插件；点击图标展开插件面板即可更新。
 
 点击和状态切换都不会改变布局尺寸。打开面板时会立即用本机实时版本覆盖缓存结果并展示，同时在后台校验远端状态。在面板中更新桌面 App 后，`pkexec` 安装完成会自动重新打开 Antigravity。
@@ -130,7 +130,8 @@ Sidecar 启动时会静默检查一次，必要时通过 `notify-send` 发送桌
 - **Notify on every startup** 开启：每次启动都通知，内容是“有更新”或“已是最新”。
 - 插件更新不会发通知，只在页脚显示小红点。
 - 在面板里点刷新不会发通知。
-- Antigravity 没有提供让 Sidecar 显示应用内角标的接口，所以通知依赖系统的通知服务（GNOME、KDE、XFCE 都自带）。没有通知服务时检查照常进行，只是不弹通知。
+- **In-app update badge** 开启（默认）：当 Antigravity 启用了 CDP（默认 `--remote-debugging-port=0`）时，Sidecar 会读取 `~/.config/Antigravity/DevToolsActivePort`，在检测到 App 或 CLI 更新时于主窗口角落显示可拖动、可关闭的悬浮提醒胶囊；点击可查看版本详情（面板已打开时可直接切换聚焦），关闭后在出现更高版本前不会再打扰。若关闭了 CDP（`--no-cdp`），应用内提醒会静默跳过，不影响桌面通知。
+- 桌面通知依赖 `notify-send` 和系统通知服务（GNOME、KDE、XFCE 都自带）。没有通知服务时检查和应用内提醒照常工作，只是不弹系统通知。
 
 ## 命令行更新
 
