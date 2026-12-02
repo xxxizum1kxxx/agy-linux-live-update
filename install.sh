@@ -24,17 +24,21 @@ Run as your regular user (do not use sudo): --app elevates automatically via
 pkexec for /opt and /usr/local, while --cli and --plugin install under $HOME.
 
 Options:
-  --app           Install/update desktop App (default if no flags)
-  --cli           Install/update agy via official install.sh
-  --plugin        Install this plugin + enable sidecar in ~/.gemini/config (requires agy CLI)
-  --yes, -y       Non-interactive confirmations (pkexec still prompts)
-  --check         Only print local/remote versions; do not install
-  -h, --help      Show help
+  --app             Install/update desktop App (default if no flags)
+  --cli             Install/update agy via official install.sh
+  --plugin          Install this plugin + enable sidecar in ~/.gemini/config (requires agy CLI)
+  --cdp-port <port> Set default --remote-debugging-port=<port> (0-65535 or off; default: 0)
+  --no-cdp          Disable default CDP launch flag (same as --cdp-port off)
+  --yes, -y         Non-interactive confirmations (pkexec still prompts)
+  --check           Only print local/remote versions; do not install
+  -h, --help        Show help
 
 Examples:
-  ./install.sh                  # App only
-  ./install.sh --app --cli      # App + CLI
-  ./install.sh --plugin         # plugin + sidecar enable
+  ./install.sh                    # App only (default CDP port: 0)
+  ./install.sh --app --cli        # App + CLI
+  ./install.sh --cdp-port 9000    # Use fixed CDP port 9000 (persisted across updates)
+  ./install.sh --no-cdp           # Disable default CDP launch flag
+  ./install.sh --plugin           # plugin + sidecar enable
   ./install.sh --app --cli --plugin --yes
 U
 }
@@ -45,12 +49,28 @@ DO_PLUGIN=0
 ASSUME_YES=0
 DO_CHECK=0
 EXPLICIT=0
+CDP_PORT_ARG=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --app) DO_APP=1; EXPLICIT=1 ;;
     --cli) DO_CLI=1; EXPLICIT=1 ;;
     --plugin) DO_PLUGIN=1; EXPLICIT=1 ;;
+    --cdp-port)
+      if [ $# -lt 2 ]; then
+        echo "Missing value for --cdp-port" >&2
+        usage
+        exit 2
+      fi
+      CDP_PORT_ARG=$(normalize_cdp_port "$2") || exit 2
+      shift
+      ;;
+    --cdp-port=*)
+      CDP_PORT_ARG=$(normalize_cdp_port "${1#--cdp-port=}") || exit 2
+      ;;
+    --no-cdp)
+      CDP_PORT_ARG="off"
+      ;;
     --yes|-y) ASSUME_YES=1 ;;
     --check) DO_CHECK=1 ;;
     -h|--help) usage; exit 0 ;;
@@ -103,8 +123,11 @@ APP_LOCAL_BUILD=$(installed_build_id || true)
 APP_LOCAL_VER=$(installed_app_version || true)
 CLI_LOCAL=$(installed_cli_version || true)
 CLI_REMOTE=$(latest_cli_version || true)
+CDP_LOCAL=$(installed_cdp_port || true)
+CDP_TARGET=$(effective_target_cdp_port "$CDP_PORT_ARG")
 
 echo "App : local ${APP_LOCAL_VER:-?} (${APP_LOCAL_BUILD:-no build-id})  →  remote ${APP_REMOTE_VER} (${APP_REMOTE_BUILD})"
+echo "CDP : local $(format_cdp_port "$CDP_LOCAL")  →  target $(format_cdp_port "$CDP_TARGET")"
 echo "CLI : local ${CLI_LOCAL:-?}  →  remote ${CLI_REMOTE:-?}"
 
 if [ "$DO_CHECK" -eq 1 ]; then
@@ -113,11 +136,20 @@ fi
 
 if [ "$DO_APP" -eq 1 ]; then
   if [ "$APP_LOCAL_BUILD" = "$APP_REMOTE_BUILD" ]; then
-    echo "App already at $APP_REMOTE_BUILD"
+    if launcher_needs_cdp_sync "$CDP_PORT_ARG"; then
+      if confirm "App already at $APP_REMOTE_BUILD. Update launcher CDP setting to $(format_cdp_port "$CDP_TARGET") (pkexec)?"; then
+        configure_app_launcher "$CDP_TARGET"
+        echo "Launcher updated. Restart Antigravity for the new CDP setting to take effect."
+      else
+        echo "Skipped launcher CDP update."
+      fi
+    else
+      echo "App already at $APP_REMOTE_BUILD (CDP: $(format_cdp_port "$CDP_TARGET"))"
+    fi
   else
-    if confirm "Install App $APP_REMOTE_BUILD to /opt/antigravity (pkexec)?"; then
+    if confirm "Install App $APP_REMOTE_BUILD to /opt/antigravity (CDP: $(format_cdp_port "$CDP_TARGET"), pkexec)?"; then
       TARBALL=$(download_app_tarball "$APP_REMOTE_BUILD" "$APP_REMOTE_URL")
-      install_app_from_tarball "$TARBALL" "$APP_REMOTE_BUILD"
+      install_app_from_tarball "$TARBALL" "$APP_REMOTE_BUILD" "$CDP_PORT_ARG"
       echo "App installed. Launch with: antigravity"
     else
       echo "Skipped App install."
@@ -190,13 +222,27 @@ while [ $# -gt 0 ]; do
     --check) DO_CHECK=1 ;;
     --app) DO_APP=1; EXPLICIT=1 ;;
     --cli) DO_CLI=1; EXPLICIT=1 ;;
+    --cdp-port)
+      if [ $# -lt 2 ]; then
+        echo "Missing value for --cdp-port" >&2
+        exit 2
+      fi
+      ARGS+=(--cdp-port "$2")
+      shift
+      ;;
+    --cdp-port=*)
+      ARGS+=("$1")
+      ;;
+    --no-cdp)
+      ARGS+=(--no-cdp)
+      ;;
     --yes|-y) ASSUME_YES=1 ;;
     -h|--help)
       exec "$CORE" --help
       ;;
     *)
       echo "Unknown option: $1" >&2
-      echo "Usage: update-antigravity [--check] [--app] [--cli] [--yes]" >&2
+      echo "Usage: update-antigravity [--check] [--app] [--cli] [--cdp-port <0-65535|off>] [--no-cdp] [--yes]" >&2
       exit 2
       ;;
   esac

@@ -15,6 +15,7 @@ CLI_INSTALL_URL='https://antigravity.google/cli/install.sh'
 PLUGIN_NAME='agy-linux-live-update'
 GITHUB_REPO='xxxizum1kxxx/agy-linux-live-update'
 GITHUB_BRANCH='main'
+DEFAULT_CDP_PORT='0'
 
 detect_rel_arch() {
   local arch
@@ -84,6 +85,78 @@ installed_build_id() {
   if [ -f /opt/antigravity/.build-id ]; then
     tr -d '\n' </opt/antigravity/.build-id
   fi
+}
+
+normalize_cdp_port() {
+  local raw=${1:-}
+  case "$raw" in
+    off|OFF|none|NONE|false|FALSE)
+      printf '%s\n' "off"
+      return 0
+      ;;
+    ""|*[!0-9]*)
+      echo "Invalid CDP port: '$raw' (expected 0-65535 or off)" >&2
+      return 1
+      ;;
+  esac
+  local num=$((10#$raw))
+  if [ "$num" -lt 0 ] || [ "$num" -gt 65535 ]; then
+    echo "Out-of-range CDP port: '$raw' (expected 0-65535 or off)" >&2
+    return 1
+  fi
+  printf '%s\n' "$num"
+}
+
+format_cdp_port() {
+  local port=${1:-}
+  case "$port" in
+    "") printf '%s\n' "not configured" ;;
+    0) printf '%s\n' "0 (auto)" ;;
+    *) printf '%s\n' "$port" ;;
+  esac
+}
+
+installed_cdp_port() {
+  if [ -f /opt/antigravity/.cdp-port ]; then
+    local raw
+    raw=$(tr -d ' \t\r\n' </opt/antigravity/.cdp-port)
+    if [ -n "$raw" ]; then
+      normalize_cdp_port "$raw" 2>/dev/null || true
+    fi
+  fi
+}
+
+effective_target_cdp_port() {
+  local explicit=${1:-}
+  if [ -n "$explicit" ]; then
+    printf '%s\n' "$explicit"
+    return 0
+  fi
+  local cur
+  cur=$(installed_cdp_port || true)
+  if [ -n "$cur" ]; then
+    printf '%s\n' "$cur"
+    return 0
+  fi
+  printf '%s\n' "$DEFAULT_CDP_PORT"
+}
+
+launcher_needs_cdp_sync() {
+  local explicit=${1:-}
+  [ -x /opt/antigravity/antigravity ] || return 1
+  local target cur
+  target=$(effective_target_cdp_port "$explicit")
+  cur=$(installed_cdp_port || true)
+  if [ "$cur" != "$target" ]; then
+    return 0
+  fi
+  if [ ! -x /usr/local/bin/antigravity ] || [ -L /usr/local/bin/antigravity ]; then
+    return 0
+  fi
+  if ! grep -q '^DEFAULT_CDP_PORT=' /usr/local/bin/antigravity 2>/dev/null; then
+    return 0
+  fi
+  return 1
 }
 
 latest_from_download_page() {
@@ -253,7 +326,7 @@ download_app_tarball() {
 }
 
 install_app_from_tarball() {
-  local tarball=$1 build=$2
+  local tarball=$1 build=$2 cdp_port=${3:-}
   if ! command -v pkexec >/dev/null 2>&1; then
     echo "pkexec not found; cannot install system-wide to /opt" >&2
     return 1
@@ -261,7 +334,24 @@ install_app_from_tarball() {
   # Stop running app before replacing /opt (best-effort).
   pkill -f '/opt/antigravity/antigravity' 2>/dev/null || true
   sleep 1
-  pkexec "$INSTALL_ROOT_HELPER" "$tarball" "$build"
+  if [ -n "$cdp_port" ]; then
+    pkexec "$INSTALL_ROOT_HELPER" "$tarball" "$build" "$cdp_port"
+  else
+    pkexec "$INSTALL_ROOT_HELPER" "$tarball" "$build"
+  fi
+}
+
+configure_app_launcher() {
+  local cdp_port=${1:-}
+  if ! command -v pkexec >/dev/null 2>&1; then
+    echo "pkexec not found; cannot update launcher under /usr/local" >&2
+    return 1
+  fi
+  if [ -n "$cdp_port" ]; then
+    pkexec "$INSTALL_ROOT_HELPER" --configure-launcher "$cdp_port"
+  else
+    pkexec "$INSTALL_ROOT_HELPER" --configure-launcher
+  fi
 }
 
 install_official_cli() {

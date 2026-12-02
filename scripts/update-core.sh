@@ -23,6 +23,8 @@ Options:
   --yes, -y           Non-interactive confirmations
   --app               With update/check: only App
   --cli               With update/check: only CLI
+  --cdp-port <port>   With update-app/update: set default CDP port (0-65535 or off)
+  --no-cdp            With update-app/update: disable default CDP launch flag
   -h, --help          Show help
 U
 }
@@ -31,6 +33,7 @@ ASSUME_YES=0
 SCOPE_APP=1
 SCOPE_CLI=1
 EXPLICIT_SCOPE=0
+CDP_PORT_ARG=""
 
 confirm() {
   local msg=$1
@@ -96,6 +99,7 @@ print_status_text() {
   echo "plugin: $PLUGIN_ROOT"
   echo "arch : $(uname -m) ($REL_ARCH)"
   echo "App : local ${APP_LOCAL_VER:-?} (${APP_LOCAL_BUILD:-no build-id})  →  remote ${APP_REMOTE_VER} (${APP_REMOTE_BUILD})"
+  echo "CDP : $(format_cdp_port "$(installed_cdp_port || true)")"
   if [ "$CLI_TRACKED" -eq 1 ]; then
     echo "CLI : local ${CLI_LOCAL:-?}  →  remote ${CLI_REMOTE:-?}"
   else
@@ -168,16 +172,27 @@ PY
 
 do_update_app() {
   gather_status
+  local target_cdp
+  target_cdp=$(effective_target_cdp_port "$CDP_PORT_ARG")
   if [ "$APP_LOCAL_BUILD" = "$APP_REMOTE_BUILD" ]; then
-    echo "App already at $APP_REMOTE_BUILD"
+    if launcher_needs_cdp_sync "$CDP_PORT_ARG"; then
+      if ! confirm "App already at $APP_REMOTE_BUILD. Update launcher CDP setting to $(format_cdp_port "$target_cdp") (pkexec)?"; then
+        echo "Skipped launcher CDP update."
+        return 0
+      fi
+      configure_app_launcher "$target_cdp"
+      echo "Launcher updated. Restart Antigravity for the new CDP setting to take effect."
+      return 0
+    fi
+    echo "App already at $APP_REMOTE_BUILD (CDP: $(format_cdp_port "$target_cdp"))"
     return 0
   fi
-  if ! confirm "Update App to $APP_REMOTE_BUILD? This will quit running Antigravity and prompt for pkexec."; then
+  if ! confirm "Update App to $APP_REMOTE_BUILD (CDP: $(format_cdp_port "$target_cdp"))? This will quit running Antigravity and prompt for pkexec."; then
     echo "Skipped App update."
     return 0
   fi
   TARBALL=$(download_app_tarball "$APP_REMOTE_BUILD" "$APP_REMOTE_URL")
-  install_app_from_tarball "$TARBALL" "$APP_REMOTE_BUILD"
+  install_app_from_tarball "$TARBALL" "$APP_REMOTE_BUILD" "$CDP_PORT_ARG"
   echo "App updated. Relaunch Antigravity manually."
 }
 
@@ -241,6 +256,21 @@ while [ $# -gt 0 ]; do
     --yes|-y) ASSUME_YES=1 ;;
     --app) SCOPE_APP=1; SCOPE_CLI=0; EXPLICIT_SCOPE=1 ;;
     --cli) SCOPE_CLI=1; SCOPE_APP=0; EXPLICIT_SCOPE=1 ;;
+    --cdp-port)
+      if [ $# -lt 2 ]; then
+        echo "Missing value for --cdp-port" >&2
+        usage
+        exit 2
+      fi
+      CDP_PORT_ARG=$(normalize_cdp_port "$2") || exit 2
+      shift
+      ;;
+    --cdp-port=*)
+      CDP_PORT_ARG=$(normalize_cdp_port "${1#--cdp-port=}") || exit 2
+      ;;
+    --no-cdp)
+      CDP_PORT_ARG="off"
+      ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown option: $1" >&2; usage; exit 2 ;;
   esac

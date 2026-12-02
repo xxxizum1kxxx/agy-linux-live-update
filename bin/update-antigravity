@@ -45,13 +45,27 @@ while [ $# -gt 0 ]; do
     --check) DO_CHECK=1 ;;
     --app) DO_APP=1; EXPLICIT=1 ;;
     --cli) DO_CLI=1; EXPLICIT=1 ;;
+    --cdp-port)
+      if [ $# -lt 2 ]; then
+        echo "Missing value for --cdp-port" >&2
+        exit 2
+      fi
+      ARGS+=(--cdp-port "$2")
+      shift
+      ;;
+    --cdp-port=*)
+      ARGS+=("$1")
+      ;;
+    --no-cdp)
+      ARGS+=(--no-cdp)
+      ;;
     --yes|-y) ASSUME_YES=1 ;;
     -h|--help)
       exec "$CORE" --help
       ;;
     *)
       echo "Unknown option: $1" >&2
-      echo "Usage: update-antigravity [--check] [--app] [--cli] [--yes]" >&2
+      echo "Usage: update-antigravity [--check] [--app] [--cli] [--cdp-port <0-65535|off>] [--no-cdp] [--yes]" >&2
       exit 2
       ;;
   esac
