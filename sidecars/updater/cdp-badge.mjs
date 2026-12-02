@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 const HOST_ID = 'agy-linux-updater-badge-host';
-const DISMISS_KEY = 'agy-linux-updater-dismissed-fp';
+const MINIMIZE_KEY = 'agy-linux-updater-minimized-fp';
 const POS_KEY = 'agy-linux-updater-badge-pos';
 
 export function activePortFilePath() {
@@ -86,7 +86,13 @@ export function isMainRendererTarget(target) {
     return false;
   }
   const url = String(target.url || '');
-  return /^https?:\/\/(127\.0\.0\.1|localhost):\d+\//.test(url);
+  if (!/^https:\/\/(127\.0\.0\.1|localhost):\d+\//.test(url)) return false;
+  const title = String(target.title || '');
+  return (
+    title === 'Antigravity' ||
+    title.endsWith(' - Antigravity') ||
+    /^https:\/\/(127\.0\.0\.1|localhost):\d+\/(c\/|$|\?)/.test(url)
+  );
 }
 
 async function listMainRendererTargets(port, timeoutMs = 2000) {
@@ -163,14 +169,14 @@ function evalOnTarget(wsUrl, expression, timeoutMs = 2500) {
 export function renderBadgeScript(payload) {
   const configJson = JSON.stringify({
     hostId: HOST_ID,
-    dismissKey: DISMISS_KEY,
+    minimizeKey: MINIMIZE_KEY,
     posKey: POS_KEY,
     payload,
   });
 
   return `(() => {
     const cfg = ${configJson};
-    const { hostId, dismissKey, posKey, payload } = cfg;
+    const { hostId, minimizeKey, posKey, payload } = cfg;
 
     const removeHost = () => {
       const existing = document.getElementById(hostId);
@@ -184,13 +190,6 @@ export function renderBadgeScript(payload) {
       removeHost();
       return { mounted: false, reason: 'hidden' };
     }
-
-    try {
-      if (sessionStorage.getItem(dismissKey) === payload.fingerprint) {
-        removeHost();
-        return { mounted: false, reason: 'dismissed' };
-      }
-    } catch {}
 
     const detectDark = () => {
       const scheme = getComputedStyle(document.documentElement).colorScheme || '';
@@ -237,13 +236,46 @@ export function renderBadgeScript(payload) {
       } catch {}
     };
 
+    const readMinimized = (fp) => {
+      try {
+        return localStorage.getItem(minimizeKey) === fp;
+      } catch {
+        return false;
+      }
+    };
+
+    const saveMinimized = (fp, minimized) => {
+      try {
+        if (minimized) localStorage.setItem(minimizeKey, fp);
+        else localStorage.removeItem(minimizeKey);
+      } catch {}
+    };
+
+    const dark = detectDark();
     let host = document.getElementById(hostId);
     let wasOpen = false;
+    let isFreshMount = false;
+
+    // Skip rebuilding DOM on periodic resyncs when nothing changed.
     if (host && host.__state) {
+      if (
+        host.__state.fingerprint === payload.fingerprint &&
+        host.__state.dark === dark &&
+        host.__state.version === 2
+      ) {
+        return {
+          mounted: true,
+          reused: true,
+          fingerprint: payload.fingerprint,
+          minimized: Boolean(host.__state.minimized),
+          dark,
+        };
+      }
       wasOpen = Boolean(host.__state.open);
     }
 
     if (!host) {
+      isFreshMount = true;
       host = document.createElement('div');
       host.id = hostId;
       host.style.position = 'fixed';
@@ -253,10 +285,16 @@ export function renderBadgeScript(payload) {
       document.documentElement.appendChild(host);
     }
 
-    const dark = detectDark();
+    const minimizedInit = readMinimized(payload.fingerprint);
+    const state = {
+      version: 2,
+      open: minimizedInit ? false : wasOpen,
+      minimized: minimizedInit,
+      pos: readPos(),
+      fingerprint: payload.fingerprint,
+      dark,
+    };
     const shadow = host.shadowRoot;
-    const state = { open: wasOpen, pos: readPos(), fingerprint: payload.fingerprint };
-    host.__state = state;
 
     try { host.__cleanup?.(); } catch {}
 
@@ -265,10 +303,14 @@ export function renderBadgeScript(payload) {
         all: initial;
         font-family: "Google Sans Flex", "Google Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
         color-scheme: \${dark ? 'dark' : 'light'};
+        --spring-default: linear(0, 0.0285, 0.0994, 0.1946, 0.3008, 0.4087, 0.5119, 0.6066, 0.6904, 0.7627, 0.8233, 0.873, 0.9128, 0.9439, 0.9675, 0.985, 0.9974, 1.0057, 1.011, 1.0139, 1.0151, 1.015, 1.0142, 1.0129, 1.0114, 1.0097, 1.0081, 1.0066, 1.0053, 1.0041, 1.0031, 1.0023, 1);
+        --spring-fast: linear(0, 0.0421, 0.1471, 0.2872, 0.4404, 0.5905, 0.7265, 0.842, 0.9342, 1.0031, 1.0503, 1.0789, 1.0924, 1.0944, 1.0882, 1.077, 1.0632, 1.0486, 1.0347, 1.0223, 1.0121, 1.004, 0.9981, 0.9942, 0.992, 0.9911, 0.9912, 0.9919, 0.9931, 0.9944, 0.9958, 0.9971, 1);
       }
       * { box-sizing: border-box; }
       .wrap {
         position: relative;
+        display: flex;
+        justify-content: flex-end;
         pointer-events: auto;
         --bg: \${dark ? '#1b1f27' : '#ffffff'};
         --surface: \${dark ? '#232934' : '#f1f5fb'};
@@ -277,16 +319,26 @@ export function renderBadgeScript(payload) {
         --border: \${dark ? 'rgba(255,255,255,0.14)' : 'rgba(26,28,30,0.14)'};
         --accent: \${dark ? '#a8c7fa' : '#1a73e8'};
         --accent-bg: \${dark ? 'rgba(168,199,250,0.18)' : 'rgba(26,115,232,0.12)'};
+        --dot: \${dark ? '#d0bcff' : '#7c4dff'};
         --shadow: \${dark
           ? '0 8px 24px rgba(0,0,0,0.5), 0 2px 6px rgba(0,0,0,0.35)'
           : '0 8px 24px rgba(20,30,50,0.16), 0 2px 6px rgba(20,30,50,0.08)'};
       }
+      .wrap.enter {
+        animation: badge-in 380ms var(--spring-default) both;
+      }
+      @keyframes badge-in {
+        from { opacity: 0; transform: translateY(10px) scale(0.86); }
+        to { opacity: 1; transform: translateY(0) scale(1); }
+      }
       .pill {
+        position: relative;
         display: inline-flex;
         align-items: center;
-        gap: 8px;
+        justify-content: center;
         height: 36px;
-        padding: 0 6px 0 8px;
+        min-width: 36px;
+        padding: 0 6px 0 7px;
         border-radius: 999px;
         background: var(--bg);
         color: var(--fg);
@@ -298,16 +350,24 @@ export function renderBadgeScript(payload) {
         cursor: grab;
         user-select: none;
         touch-action: none;
-        transition: transform 160ms ease, border-color 160ms ease, background 160ms ease;
+        transition:
+          padding 380ms var(--spring-default),
+          transform 220ms var(--spring-fast),
+          border-color 160ms ease,
+          background 160ms ease;
+      }
+      .pill.minimized {
+        padding: 0 6px;
       }
       .pill:hover {
         border-color: var(--accent);
       }
       .pill.dragging {
         cursor: grabbing;
-        transform: scale(1.02);
+        transform: scale(1.04);
       }
       .icon-badge {
+        position: relative;
         width: 22px;
         height: 22px;
         border-radius: 999px;
@@ -316,11 +376,56 @@ export function renderBadgeScript(payload) {
         background: var(--accent-bg);
         color: var(--accent);
         flex: none;
+        transition: transform 340ms var(--spring-default);
+      }
+      .pill.minimized .icon-badge {
+        transform: scale(1.06);
       }
       .icon-badge svg {
         width: 14px;
         height: 14px;
         fill: currentColor;
+      }
+      .mini-dot {
+        position: absolute;
+        top: -2px;
+        right: -2px;
+        width: 8px;
+        height: 8px;
+        border-radius: 999px;
+        background: var(--dot);
+        border: 2px solid var(--bg);
+        opacity: 0;
+        transform: scale(0);
+        transition:
+          opacity 200ms ease,
+          transform 320ms var(--spring-fast);
+      }
+      .pill.minimized .mini-dot {
+        opacity: 1;
+        transform: scale(1);
+      }
+      .pill-body {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        overflow: hidden;
+        max-width: 260px;
+        margin-left: 8px;
+        opacity: 1;
+        transform: translateX(0);
+        transition:
+          max-width 380ms var(--spring-default),
+          margin-left 380ms var(--spring-default),
+          opacity 180ms ease,
+          transform 320ms var(--spring-default);
+      }
+      .pill.minimized .pill-body {
+        max-width: 0;
+        margin-left: 0;
+        opacity: 0;
+        transform: translateX(6px);
+        pointer-events: none;
       }
       .label {
         white-space: nowrap;
@@ -329,7 +434,7 @@ export function renderBadgeScript(payload) {
         text-overflow: ellipsis;
         letter-spacing: 0.01em;
       }
-      .close-btn {
+      .min-btn {
         width: 24px;
         height: 24px;
         border: none;
@@ -341,38 +446,59 @@ export function renderBadgeScript(payload) {
         cursor: pointer;
         padding: 0;
         flex: none;
-        transition: background 140ms ease, color 140ms ease;
+        transition: background 140ms ease, color 140ms ease, transform 180ms ease;
       }
-      .close-btn:hover {
+      .min-btn:hover {
         background: var(--surface);
         color: var(--fg);
       }
-      .close-btn svg {
-        width: 14px;
-        height: 14px;
+      .min-btn:active {
+        transform: scale(0.9);
+      }
+      .min-btn svg {
+        width: 15px;
+        height: 15px;
         fill: currentColor;
       }
       .popover {
         position: absolute;
         right: 0;
         bottom: calc(100% + 10px);
-        width: 272px;
+        width: 276px;
         padding: 14px;
         border-radius: 18px;
         background: var(--bg);
         color: var(--fg);
         border: 1px solid var(--border);
         box-shadow: var(--shadow);
-        display: none;
+        display: flex;
         flex-direction: column;
         gap: 10px;
+        transform-origin: bottom right;
+        opacity: 0;
+        visibility: hidden;
+        pointer-events: none;
+        transform: translateY(10px) scale(0.88);
+        transition:
+          transform 220ms cubic-bezier(0.4, 0, 1, 1),
+          opacity 160ms ease,
+          visibility 0s linear 220ms;
       }
       .popover.below {
         bottom: auto;
         top: calc(100% + 10px);
+        transform-origin: top right;
+        transform: translateY(-10px) scale(0.88);
       }
       .popover.open {
-        display: flex;
+        opacity: 1;
+        visibility: visible;
+        pointer-events: auto;
+        transform: translateY(0) scale(1);
+        transition:
+          transform 380ms var(--spring-default),
+          opacity 200ms ease,
+          visibility 0s linear 0s;
       }
       .pop-head {
         display: flex;
@@ -399,6 +525,18 @@ export function renderBadgeScript(payload) {
         border-radius: 12px;
         background: var(--surface);
         font-size: 12px;
+        opacity: 0;
+        transform: translateY(4px);
+        transition:
+          opacity 220ms ease,
+          transform 320ms var(--spring-default);
+      }
+      .popover.open .pop-item {
+        opacity: 1;
+        transform: translateY(0);
+      }
+      .popover.open .pop-item:nth-child(2) {
+        transition-delay: 45ms;
       }
       .pop-name {
         font-weight: 500;
@@ -444,7 +582,10 @@ export function renderBadgeScript(payload) {
         font-size: 11.5px;
         font-weight: 600;
         cursor: pointer;
-        transition: opacity 140ms ease, background 140ms ease;
+        transition: opacity 140ms ease, background 140ms ease, transform 140ms ease;
+      }
+      .pop-btn:active {
+        transform: scale(0.95);
       }
       .pop-btn.primary {
         background: var(--accent-bg);
@@ -454,8 +595,18 @@ export function renderBadgeScript(payload) {
         background: transparent;
         color: var(--muted);
       }
-      .pop-btn:hover {
-        opacity: 0.86;
+      .pop-btn.ghost:hover {
+        background: var(--surface);
+        color: var(--fg);
+      }
+      .pop-btn.primary:hover {
+        opacity: 0.88;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        *, *::before, *::after {
+          animation-duration: 0.01ms !important;
+          transition-duration: 0.01ms !important;
+        }
       }
     \`;
 
@@ -477,8 +628,8 @@ export function renderBadgeScript(payload) {
 
     shadow.innerHTML = \`
       <style>\${styleText}</style>
-      <div class="wrap">
-        <div class="popover" id="popover" role="dialog" aria-label="\${esc(payload.title)}">
+      <div class="wrap\${isFreshMount ? ' enter' : ''}">
+        <div class="popover" id="popover" role="dialog" aria-hidden="true" aria-label="\${esc(payload.title)}">
           <div class="pop-head">
             <p class="pop-title">\${esc(payload.title)}</p>
           </div>
@@ -487,32 +638,35 @@ export function renderBadgeScript(payload) {
             <span class="pop-hint" id="pop-hint">Extensions &rarr; Linux Updater</span>
             <div class="pop-actions">
               <button type="button" class="pop-btn primary" id="btn-focus" hidden>Open panel</button>
-              <button type="button" class="pop-btn ghost" id="btn-dismiss">Dismiss</button>
+              <button type="button" class="pop-btn ghost" id="btn-minimize-pop">Minimize</button>
             </div>
           </div>
         </div>
-        <div class="pill" id="pill" role="button" tabindex="0" aria-expanded="false" title="Linux Updater — click for details, drag to move">
+        <div class="pill" id="pill" role="button" tabindex="0" aria-expanded="false">
           <span class="icon-badge" aria-hidden="true">
             <svg viewBox="0 0 24 24"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>
+            <span class="mini-dot"></span>
           </span>
-          <span class="label">\${esc(payload.label)}</span>
-          <button type="button" class="close-btn" id="btn-close" aria-label="Dismiss update reminder" title="Dismiss until next version">
-            <svg viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
-          </button>
+          <span class="pill-body">
+            <span class="label">\${esc(payload.label)}</span>
+            <button type="button" class="min-btn" id="btn-minimize" aria-label="Minimize to circular icon" title="Minimize to icon">
+              <svg viewBox="0 0 24 24"><path d="M10 6 8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/></svg>
+            </button>
+          </span>
         </div>
       </div>
     \`;
 
     const pill = shadow.getElementById('pill');
     const popover = shadow.getElementById('popover');
-    const btnClose = shadow.getElementById('btn-close');
-    const btnDismiss = shadow.getElementById('btn-dismiss');
+    const btnMinimize = shadow.getElementById('btn-minimize');
+    const btnMinimizePop = shadow.getElementById('btn-minimize-pop');
     const btnFocus = shadow.getElementById('btn-focus');
     const popHint = shadow.getElementById('pop-hint');
 
     const applyPos = () => {
       const rect = pill.getBoundingClientRect();
-      const w = rect.width || 180;
+      const w = rect.width || (state.minimized ? 36 : 180);
       const h = rect.height || 36;
       state.pos = clampPos(state.pos.right, state.pos.bottom, w, h);
       host.style.right = state.pos.right + 'px';
@@ -520,23 +674,33 @@ export function renderBadgeScript(payload) {
       popover.classList.toggle('below', state.pos.bottom > window.innerHeight - 240);
     };
 
-    const syncOpen = () => {
+    const syncUI = () => {
+      if (state.minimized) state.open = false;
+      pill.classList.toggle('minimized', state.minimized);
+      pill.title = state.minimized
+        ? payload.label + ' — click to expand, drag to move'
+        : 'Linux Updater — click for details, drag to move';
+      btnMinimize.tabIndex = state.minimized ? -1 : 0;
+
       const tabBtn = findUpdaterTab();
       btnFocus.hidden = !tabBtn;
       popHint.hidden = Boolean(tabBtn);
       popover.classList.toggle('open', state.open);
+      popover.setAttribute('aria-hidden', String(!state.open));
       pill.setAttribute('aria-expanded', String(state.open));
       applyPos();
     };
 
-    const dismiss = () => {
-      try { sessionStorage.setItem(dismissKey, payload.fingerprint); } catch {}
-      removeHost();
+    const setMinimized = (next) => {
+      state.minimized = Boolean(next);
+      if (state.minimized) state.open = false;
+      saveMinimized(payload.fingerprint, state.minimized);
+      syncUI();
     };
 
     let drag = null;
     pill.addEventListener('pointerdown', (e) => {
-      if (e.target && btnClose.contains(e.target)) return;
+      if (e.target && btnMinimize.contains(e.target)) return;
       if (e.button !== 0) return;
       drag = {
         id: e.pointerId,
@@ -562,7 +726,7 @@ export function renderBadgeScript(payload) {
         state.pos = clampPos(
           drag.startRight - dx,
           drag.startBottom - dy,
-          rect.width || 180,
+          rect.width || 36,
           rect.height || 36
         );
         applyPos();
@@ -576,9 +740,11 @@ export function renderBadgeScript(payload) {
       pill.classList.remove('dragging');
       if (wasMoved) {
         savePos(state.pos);
+      } else if (state.minimized) {
+        setMinimized(false);
       } else {
         state.open = !state.open;
-        syncOpen();
+        syncUI();
       }
     };
     pill.addEventListener('pointerup', endDrag);
@@ -587,37 +753,41 @@ export function renderBadgeScript(payload) {
     pill.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
-        state.open = !state.open;
-        syncOpen();
+        if (state.minimized) {
+          setMinimized(false);
+        } else {
+          state.open = !state.open;
+          syncUI();
+        }
       }
     });
 
-    btnClose.addEventListener('click', (e) => {
+    btnMinimize.addEventListener('click', (e) => {
       e.stopPropagation();
-      dismiss();
+      setMinimized(true);
     });
-    btnDismiss.addEventListener('click', (e) => {
+    btnMinimizePop.addEventListener('click', (e) => {
       e.stopPropagation();
-      dismiss();
+      setMinimized(true);
     });
     btnFocus.addEventListener('click', (e) => {
       e.stopPropagation();
       const tabBtn = findUpdaterTab();
       if (tabBtn) tabBtn.click();
       state.open = false;
-      syncOpen();
+      syncUI();
     });
 
     const onDocDown = (e) => {
       if (!state.open) return;
       if (e.composedPath && e.composedPath().includes(host)) return;
       state.open = false;
-      syncOpen();
+      syncUI();
     };
     const onKeyDown = (e) => {
       if (e.key === 'Escape' && state.open) {
         state.open = false;
-        syncOpen();
+        syncUI();
       }
     };
     const onResize = () => applyPos();
@@ -631,8 +801,9 @@ export function renderBadgeScript(payload) {
       window.removeEventListener('resize', onResize);
     };
 
-    syncOpen();
-    return { mounted: true, fingerprint: payload.fingerprint, dark };
+    syncUI();
+    host.__state = state;
+    return { mounted: true, fingerprint: payload.fingerprint, minimized: state.minimized, dark };
   })()`;
 }
 
