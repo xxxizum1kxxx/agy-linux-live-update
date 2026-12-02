@@ -16,6 +16,7 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SidecarApp } from 'sidecar_sdk';
+import { clearInAppBadge, syncInAppBadge } from './cdp-badge.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = join(__dirname, '..', '..');
@@ -24,6 +25,8 @@ const DEFAULT_SETTINGS = {
   // false = notify only when updates are available (deduped by fingerprint)
   // true  = notify on every background check with current status
   notifyEveryStartup: false,
+  // true  = show a floating in-app update reminder via CDP when updates exist
+  inAppBadge: true,
 };
 
 function dataDir() {
@@ -71,20 +74,45 @@ function readSettings() {
     return {
       ...DEFAULT_SETTINGS,
       notifyEveryStartup: Boolean(parsed.notifyEveryStartup),
+      inAppBadge:
+        parsed.inAppBadge === undefined
+          ? DEFAULT_SETTINGS.inAppBadge
+          : Boolean(parsed.inAppBadge),
     };
   } catch {
     return { ...DEFAULT_SETTINGS };
   }
 }
 
-function writeSettings(settings) {
+function writeSettings(patch = {}) {
   ensureDataDir();
+  const current = readSettings();
   const next = {
-    ...DEFAULT_SETTINGS,
-    notifyEveryStartup: Boolean(settings.notifyEveryStartup),
+    ...current,
+    ...(patch.notifyEveryStartup !== undefined
+      ? { notifyEveryStartup: Boolean(patch.notifyEveryStartup) }
+      : {}),
+    ...(patch.inAppBadge !== undefined
+      ? { inAppBadge: Boolean(patch.inAppBadge) }
+      : {}),
   };
   writeFileSync(settingsPath(), JSON.stringify(next, null, 2) + '\n');
   return next;
+}
+
+let lastKnownStatus = null;
+
+function syncBadgeBestEffort(status = lastKnownStatus) {
+  if (status) lastKnownStatus = status;
+  const settings = readSettings();
+  syncInAppBadge(lastKnownStatus, { enabled: settings.inAppBadge }).catch(
+    (err) => {
+      console.warn(
+        '[linux-updater] in-app badge sync failed:',
+        err?.message || err
+      );
+    }
+  );
 }
 
 // Plugin self-updates are intentionally excluded: they only surface as a
@@ -497,6 +525,7 @@ async function doRefreshAndMaybeNotify({ notify = false } = {}) {
     const fallbackStatus = previous?.status
       ? overlayLiveLocal(previous.status, await readLiveLocalInfo())
       : undefined;
+    if (fallbackStatus) syncBadgeBestEffort(fallbackStatus);
     return {
       ...result,
       status: fallbackStatus,
@@ -509,6 +538,7 @@ async function doRefreshAndMaybeNotify({ notify = false } = {}) {
   if (notify) {
     nextNotified = await maybeSendStatusNotify(result.status, previous);
   }
+  syncBadgeBestEffort(result.status);
 
   const latestCache = readCache();
   const payload = {
@@ -548,6 +578,7 @@ async function cachedStatusResponse() {
   const cache = readCache();
   if (!cache?.status) return null;
   const liveStatus = overlayLiveLocal(cache.status, await readLiveLocalInfo());
+  syncBadgeBestEffort(liveStatus);
   return {
     ok: true,
     status: liveStatus,
@@ -596,9 +627,8 @@ app.api('/api/status', async (data) => handleStatus(data, { forceFresh: true }),
 
 app.api('/api/settings', async () => ({ ok: true, settings: readSettings() }), 'GET');
 app.api('/api/settings', async (data = {}) => {
-  const next = writeSettings({
-    notifyEveryStartup: Boolean(data.notifyEveryStartup),
-  });
+  const next = writeSettings(data);
+  syncBadgeBestEffort();
   return { ok: true, settings: next };
 }, 'POST');
 
@@ -752,6 +782,27 @@ recoverDetachedJobs();
 
 await app.run();
 
+// Immediately reconcile any cached badge state (e.g. clear after an App update).
+cachedStatusResponse().catch(() => {});
+
 refreshAndMaybeNotify({ notify: true }).catch((err) => {
   console.warn('[linux-updater] startup check failed:', err);
 });
+
+// Keep the in-app CDP badge present across window reloads or newly opened
+// Antigravity windows without running any network update checks.
+const badgeResyncTimer = setInterval(() => {
+  if (readSettings().inAppBadge && hasUpdates(lastKnownStatus)) {
+    syncBadgeBestEffort();
+  }
+}, 60_000);
+badgeResyncTimer.unref?.();
+
+for (const sig of ['SIGTERM', 'SIGINT']) {
+  process.on(sig, () => {
+    clearInterval(badgeResyncTimer);
+    clearInAppBadge()
+      .catch(() => {})
+      .finally(() => process.exit(0));
+  });
+}
