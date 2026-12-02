@@ -130,7 +130,7 @@ Sidecar 启动时会静默检查一次，必要时通过 `notify-send` 发送桌
 - **Notify on every startup** 开启：每次启动都通知，内容是“有更新”或“已是最新”。
 - 插件更新不会发通知，只在页脚显示小红点。
 - 在面板里点刷新不会发通知。
-- **In-app update badge** 开启（默认）：当 Antigravity 启用了 CDP（默认 `--remote-debugging-port=0`）时，Sidecar 会读取 `~/.config/Antigravity/DevToolsActivePort`，在检测到 App 或 CLI 更新时于主窗口角落显示可拖动、带弹性展开动画的悬浮提醒胶囊；点击可展开查看版本详情（面板已打开时可直接切换聚焦），或缩小为 36×36 圆形图标常驻（点击图标可随时还原；若要彻底隐藏可在面板中关闭此开关）。若关闭了 CDP（`--no-cdp`），应用内提醒会静默跳过，不影响桌面通知。
+- **In-app update badge** 开启（默认）：当 Antigravity 启用了 CDP（默认 `--remote-debugging-port=0`）时，Sidecar 会读取 `~/.config/Antigravity/DevToolsActivePort`，在检测到 App 或 CLI 更新时于主窗口右下角固定显示带弹性展开动画的悬浮提醒胶囊；点击可展开查看版本详情（面板已打开时可直接切换聚焦），或缩小为 36×36 圆形图标常驻（点击图标可随时还原；若要彻底隐藏可在面板中关闭此开关）。若关闭了 CDP（`--no-cdp`），应用内提醒会静默跳过，不影响桌面通知。
 - 桌面通知依赖 `notify-send` 和系统通知服务（GNOME、KDE、XFCE 都自带）。没有通知服务时检查和应用内提醒照常工作，只是不弹系统通知。
 
 ## 命令行更新
