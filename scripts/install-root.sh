@@ -1,16 +1,182 @@
 #!/usr/bin/bash
 set -euo pipefail
 umask 022
-# Privileged installer. Usage: install-root.sh <tarball> <build-id>
+# Privileged installer.
+# Usage:
+#   install-root.sh <tarball> <build-id> [cdp-port]
+#   install-root.sh --configure-launcher [cdp-port]
 # Intended to be run via pkexec.
+
+DEFAULT_CDP_PORT=0
+ICON_SIZES=(16 24 32 48 64 128 256 512)
+STAGE=""
+cleanup() {
+  if [ -n "$STAGE" ]; then
+    rm -rf "$STAGE"
+  fi
+}
+trap cleanup EXIT
+
+normalize_cdp_port() {
+  local raw=${1:-}
+  case "$raw" in
+    off|OFF|none|NONE|false|FALSE)
+      printf '%s\n' "off"
+      return 0
+      ;;
+    ""|*[!0-9]*)
+      echo "Invalid CDP port: '$raw' (expected 0-65535 or off)" >&2
+      return 1
+      ;;
+  esac
+  local num=$((10#$raw))
+  if [ "$num" -lt 0 ] || [ "$num" -gt 65535 ]; then
+    echo "Out-of-range CDP port: '$raw' (expected 0-65535 or off)" >&2
+    return 1
+  fi
+  printf '%s\n' "$num"
+}
+
+read_existing_cdp_port() {
+  [ -f /opt/antigravity/.cdp-port ] || return 1
+  local raw
+  raw=$(tr -d ' \t\r\n' </opt/antigravity/.cdp-port)
+  [ -n "$raw" ] || return 1
+  normalize_cdp_port "$raw"
+}
+
+resolve_cdp_port() {
+  local requested=${1:-}
+  if [ -n "$requested" ]; then
+    normalize_cdp_port "$requested"
+    return $?
+  fi
+  local existing
+  if existing=$(read_existing_cdp_port 2>/dev/null); then
+    printf '%s\n' "$existing"
+    return 0
+  fi
+  printf '%s\n' "$DEFAULT_CDP_PORT"
+}
+
+write_launcher_files() {
+  local cdp_port=$1
+  printf '%s\n' "$cdp_port" >/opt/antigravity/.cdp-port
+  chmod 644 /opt/antigravity/.cdp-port
+
+  mkdir -p /usr/local/bin
+  # Write to a temp file and atomically rename so an existing symlink is
+  # replaced rather than followed into /opt/antigravity/antigravity.
+  local tmp_launcher
+  tmp_launcher=$(mktemp /usr/local/bin/.antigravity.XXXXXX)
+  cat >"$tmp_launcher" <<WRAP
+#!/usr/bin/bash
+set -euo pipefail
+# Managed by agy-linux-live-update (default CDP port: ${cdp_port}).
+# Port 0 tells Electron/Chromium to pick a free local port and record it in
+# DevToolsActivePort. Override at runtime with ANTIGRAVITY_CDP_PORT=<0-65535|off>
+# (or empty string to disable), or by passing --remote-debugging-port explicitly.
+
+DEFAULT_CDP_PORT="${cdp_port}"
+WRAP
+  cat >>"$tmp_launcher" <<'WRAP'
+CDP_PORT="${ANTIGRAVITY_CDP_PORT-$DEFAULT_CDP_PORT}"
+
+has_cdp_arg=0
+for arg in "$@"; do
+  case "$arg" in
+    --remote-debugging-port|--remote-debugging-port=*)
+      has_cdp_arg=1
+      break
+      ;;
+  esac
+done
+
+if [ "$has_cdp_arg" -eq 0 ]; then
+  case "$CDP_PORT" in
+    ""|off|OFF|false|FALSE|none|NONE) ;;
+    *[!0-9]*)
+      echo "warning: ignoring invalid ANTIGRAVITY_CDP_PORT=$CDP_PORT" >&2
+      ;;
+    *)
+      if [ "$CDP_PORT" -ge 0 ] && [ "$CDP_PORT" -le 65535 ]; then
+        exec /opt/antigravity/antigravity "--remote-debugging-port=$CDP_PORT" "$@"
+      else
+        echo "warning: ignoring out-of-range ANTIGRAVITY_CDP_PORT=$CDP_PORT" >&2
+      fi
+      ;;
+  esac
+fi
+
+exec /opt/antigravity/antigravity "$@"
+WRAP
+  chmod 755 "$tmp_launcher"
+  mv -f "$tmp_launcher" /usr/local/bin/antigravity
+
+  local exec_line
+  if [ "$cdp_port" = "off" ]; then
+    exec_line="/usr/local/bin/antigravity %U"
+  else
+    exec_line="/usr/local/bin/antigravity --remote-debugging-port=${cdp_port} %U"
+  fi
+
+  mkdir -p /usr/local/share/applications
+  cat >/usr/local/share/applications/antigravity.desktop <<DESK
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Antigravity
+GenericName=AI Agent Workbench
+Comment=Google Antigravity
+Exec=${exec_line}
+Icon=antigravity
+Terminal=false
+StartupNotify=true
+StartupWMClass=Antigravity
+Categories=Development;IDE;
+Keywords=antigravity;google;ai;agent;gemini;
+MimeType=x-scheme-handler/antigravity;
+DESK
+  chmod 644 /usr/local/share/applications/antigravity.desktop
+}
+
+refresh_desktop_caches() {
+  local with_icons=${1:-1}
+  # Refresh desktop / icon caches (best-effort; GNOME, KDE, XFCE).
+  if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database /usr/local/share/applications >/dev/null 2>&1 || true
+  fi
+  if [ "$with_icons" -eq 1 ] && command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -f -t /usr/local/share/icons/hicolor >/dev/null 2>&1 || true
+  fi
+  if command -v xdg-desktop-menu >/dev/null 2>&1; then
+    xdg-desktop-menu forceupdate >/dev/null 2>&1 || true
+  fi
+  if command -v kbuildsycoca6 >/dev/null 2>&1; then
+    kbuildsycoca6 --noincremental >/dev/null 2>&1 || true
+  elif command -v kbuildsycoca5 >/dev/null 2>&1; then
+    kbuildsycoca5 --noincremental >/dev/null 2>&1 || true
+  fi
+}
+
+if [ "${1:-}" = "--configure-launcher" ]; then
+  if [ ! -x /opt/antigravity/antigravity ]; then
+    echo "Antigravity is not installed under /opt/antigravity" >&2
+    exit 1
+  fi
+  CDP_PORT=$(resolve_cdp_port "${2:-}")
+  write_launcher_files "$CDP_PORT"
+  refresh_desktop_caches 0
+  echo "Configured launcher CDP port -> $CDP_PORT"
+  exit 0
+fi
 
 TARBALL=${1:?tarball required}
 BUILD_ID=${2:?build-id required}
+# Resolve CDP port before replacing /opt/antigravity so an existing .cdp-port
+# is preserved across updates when no explicit port argument is given.
+CDP_PORT=$(resolve_cdp_port "${3:-}")
 STAGE=$(mktemp -d /tmp/antigravity-stage.XXXXXX)
-cleanup() { rm -rf "$STAGE"; }
-trap cleanup EXIT
-
-ICON_SIZES=(16 24 32 48 64 128 256 512)
 
 tar -xzf "$TARBALL" -C "$STAGE"
 SRC=$(find "$STAGE" -mindepth 1 -maxdepth 1 -type d | head -n1)
@@ -27,28 +193,7 @@ if [ -f /opt/antigravity/chrome-sandbox ]; then
 fi
 
 printf '%s\n' "$BUILD_ID" >/opt/antigravity/.build-id
-
-mkdir -p /usr/local/bin
-ln -sfn /opt/antigravity/antigravity /usr/local/bin/antigravity
-
-mkdir -p /usr/local/share/applications
-cat >/usr/local/share/applications/antigravity.desktop <<'DESK'
-[Desktop Entry]
-Version=1.0
-Type=Application
-Name=Antigravity
-GenericName=AI Agent Workbench
-Comment=Google Antigravity
-Exec=/opt/antigravity/antigravity %U
-Icon=antigravity
-Terminal=false
-StartupNotify=true
-StartupWMClass=Antigravity
-Categories=Development;IDE;
-Keywords=antigravity;google;ai;agent;gemini;
-MimeType=x-scheme-handler/antigravity;
-DESK
-chmod 644 /usr/local/share/applications/antigravity.desktop
+write_launcher_files "$CDP_PORT"
 
 extract_icon_from_asar() {
   local asar=$1 out=$2
@@ -182,20 +327,6 @@ else
   echo "warning: no icon source found under /opt/antigravity (or resources/app.asar); skipping icon install" >&2
 fi
 
-# Refresh desktop / icon caches (best-effort; GNOME, KDE, XFCE).
-if command -v update-desktop-database >/dev/null 2>&1; then
-  update-desktop-database /usr/local/share/applications >/dev/null 2>&1 || true
-fi
-if command -v gtk-update-icon-cache >/dev/null 2>&1; then
-  gtk-update-icon-cache -f -t /usr/local/share/icons/hicolor >/dev/null 2>&1 || true
-fi
-if command -v xdg-desktop-menu >/dev/null 2>&1; then
-  xdg-desktop-menu forceupdate >/dev/null 2>&1 || true
-fi
-if command -v kbuildsycoca6 >/dev/null 2>&1; then
-  kbuildsycoca6 --noincremental >/dev/null 2>&1 || true
-elif command -v kbuildsycoca5 >/dev/null 2>&1; then
-  kbuildsycoca5 --noincremental >/dev/null 2>&1 || true
-fi
+refresh_desktop_caches 1
 
-echo "Installed build $BUILD_ID -> /opt/antigravity"
+echo "Installed build $BUILD_ID -> /opt/antigravity (CDP port: $CDP_PORT)"
