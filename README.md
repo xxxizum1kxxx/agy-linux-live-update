@@ -60,6 +60,8 @@ The CLI and the plugin need explicit flags:
 ./install.sh --app --cli --plugin --yes   # App + CLI + this plugin
 ./install.sh --plugin --yes               # plugin + enable the Sidecar (requires agy CLI)
 ./install.sh --cli --yes                  # CLI only
+./install.sh --cdp-port 9000 --yes        # set a fixed CDP port (default: 0, auto)
+./install.sh --no-cdp --yes               # disable default --remote-debugging-port flag
 ./install.sh --check                      # print local/remote versions only
 ```
 
@@ -71,10 +73,13 @@ Run as your regular user — **do not run with `sudo`**. Writes under `/opt` and
 |------|---------|
 | `/opt/antigravity` | Expanded official tarball |
 | `/opt/antigravity/.build-id` | Remote build id (used for update checks) |
+| `/opt/antigravity/.cdp-port` | Configured default CDP port (`0`, `1-65535`, or `off`; preserved across updates) |
 | `/opt/antigravity/chrome-sandbox` | setuid root (Electron sandbox) |
-| `/usr/local/bin/antigravity` | Launcher symlink |
+| `/usr/local/bin/antigravity` | Launcher wrapper (adds `--remote-debugging-port=0` by default) |
 | `/usr/local/share/applications/antigravity.desktop` | Desktop entry |
 | `/usr/local/share/icons/hicolor/*/apps/antigravity.png` | Multi-size icons |
+
+By default, the desktop entry and `/usr/local/bin/antigravity` pass `--remote-debugging-port=0` (binds an auto-assigned port on `127.0.0.1` and records it in `~/.config/Antigravity/DevToolsActivePort` for CDP-based plugins). Pass `--cdp-port <0-65535|off>` or `--no-cdp` to `install.sh` / `update-antigravity` to change and persist this setting across future updates (including Sidecar updates), or override per launch with `ANTIGRAVITY_CDP_PORT=<port|off>` or an explicit `--remote-debugging-port` argument.
 
 After installing, the script refreshes `update-desktop-database`, `gtk-update-icon-cache`, `xdg-desktop-menu`, and `kbuildsycoca5|6` when they are present.
 

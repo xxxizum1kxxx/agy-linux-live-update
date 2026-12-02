@@ -60,6 +60,8 @@ CLI 和插件需要显式指定参数：
 ./install.sh --app --cli --plugin --yes   # App + CLI + 本插件
 ./install.sh --plugin --yes               # 插件，并启用 Sidecar（需先安装 agy CLI）
 ./install.sh --cli --yes                  # 只装 CLI
+./install.sh --cdp-port 9000 --yes        # 指定固定 CDP 端口（默认 0 自动分配）
+./install.sh --no-cdp --yes               # 关闭默认 --remote-debugging-port 参数
 ./install.sh --check                      # 只打印本地和远端版本
 ```
 
@@ -71,10 +73,13 @@ CLI 和插件需要显式指定参数：
 |------|------|
 | `/opt/antigravity` | 解压后的官方 tarball |
 | `/opt/antigravity/.build-id` | 远端 build id（用于检查更新） |
+| `/opt/antigravity/.cdp-port` | 已配置的默认 CDP 端口（`0`、`1-65535` 或 `off`，更新时自动保留） |
 | `/opt/antigravity/chrome-sandbox` | setuid root（Electron 沙箱） |
-| `/usr/local/bin/antigravity` | 启动器软链接 |
+| `/usr/local/bin/antigravity` | 启动包装器（默认附带 `--remote-debugging-port=0`） |
 | `/usr/local/share/applications/antigravity.desktop` | 桌面入口 |
 | `/usr/local/share/icons/hicolor/*/apps/antigravity.png` | 多尺寸图标 |
+
+桌面入口与 `/usr/local/bin/antigravity` 默认附带 `--remote-debugging-port=0`（仅监听 `127.0.0.1` 自动分配的空闲端口，并写入 `~/.config/Antigravity/DevToolsActivePort` 供需要 CDP 的插件使用）。可通过 `install.sh` / `update-antigravity` 的 `--cdp-port <0-65535|off>` 或 `--no-cdp` 修改并持久化到后续更新（包括 Sidecar 自动更新），也可在单次启动时通过环境变量 `ANTIGRAVITY_CDP_PORT=<端口|off>` 或显式传入 `--remote-debugging-port` 覆盖。
 
 安装结束后，如果系统里有 `update-desktop-database`、`gtk-update-icon-cache`、`xdg-desktop-menu`、`kbuildsycoca5|6`，脚本会调用它们刷新缓存。
 
