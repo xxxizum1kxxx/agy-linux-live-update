@@ -4,7 +4,8 @@ import { join } from 'node:path';
 
 const HOST_ID = 'agy-linux-updater-badge-host';
 const MINIMIZE_KEY = 'agy-linux-updater-minimized-fp';
-const POS_KEY = 'agy-linux-updater-badge-pos';
+const LEGACY_POS_KEY = 'agy-linux-updater-badge-pos';
+const EDGE_INSET = 24;
 
 export function activePortFilePath() {
   if (process.env.ANTIGRAVITY_CDP_PORT_FILE) {
@@ -170,13 +171,14 @@ export function renderBadgeScript(payload) {
   const configJson = JSON.stringify({
     hostId: HOST_ID,
     minimizeKey: MINIMIZE_KEY,
-    posKey: POS_KEY,
+    legacyPosKey: LEGACY_POS_KEY,
+    edgeInset: EDGE_INSET,
     payload,
   });
 
   return `(() => {
     const cfg = ${configJson};
-    const { hostId, minimizeKey, posKey, payload } = cfg;
+    const { hostId, minimizeKey, legacyPosKey, edgeInset, payload } = cfg;
 
     const removeHost = () => {
       const existing = document.getElementById(hostId);
@@ -204,37 +206,8 @@ export function renderBadgeScript(payload) {
       return window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? true;
     };
 
-    const clampPos = (right, bottom, width, height) => {
-      const margin = 12;
-      const maxR = Math.max(margin, window.innerWidth - width - margin);
-      const maxB = Math.max(margin, window.innerHeight - height - margin);
-      return {
-        right: Math.min(Math.max(margin, right), maxR),
-        bottom: Math.min(Math.max(margin, bottom), maxB),
-      };
-    };
-
-    const readPos = () => {
-      try {
-        const raw = localStorage.getItem(posKey);
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (typeof parsed.right === 'number' && typeof parsed.bottom === 'number') {
-            return parsed;
-          }
-        }
-      } catch {}
-      return { right: 20, bottom: 20 };
-    };
-
-    const savePos = (pos) => {
-      try {
-        localStorage.setItem(posKey, JSON.stringify({
-          right: Math.round(pos.right),
-          bottom: Math.round(pos.bottom),
-        }));
-      } catch {}
-    };
+    // Clear any previously persisted dragged coordinates from older versions.
+    try { localStorage.removeItem(legacyPosKey); } catch {}
 
     const readMinimized = (fp) => {
       try {
@@ -261,7 +234,7 @@ export function renderBadgeScript(payload) {
       if (
         host.__state.fingerprint === payload.fingerprint &&
         host.__state.dark === dark &&
-        host.__state.version === 2
+        host.__state.version === 3
       ) {
         return {
           mounted: true,
@@ -278,19 +251,23 @@ export function renderBadgeScript(payload) {
       isFreshMount = true;
       host = document.createElement('div');
       host.id = hostId;
-      host.style.position = 'fixed';
-      host.style.zIndex = '2147483640';
-      host.style.pointerEvents = 'none';
       host.attachShadow({ mode: 'open' });
       document.documentElement.appendChild(host);
     }
 
+    host.style.position = 'fixed';
+    host.style.top = 'auto';
+    host.style.left = 'auto';
+    host.style.right = edgeInset + 'px';
+    host.style.bottom = edgeInset + 'px';
+    host.style.zIndex = '2147483640';
+    host.style.pointerEvents = 'none';
+
     const minimizedInit = readMinimized(payload.fingerprint);
     const state = {
-      version: 2,
+      version: 3,
       open: minimizedInit ? false : wasOpen,
       minimized: minimizedInit,
-      pos: readPos(),
       fingerprint: payload.fingerprint,
       dark,
     };
@@ -338,6 +315,7 @@ export function renderBadgeScript(payload) {
         justify-content: center;
         height: 36px;
         min-width: 36px;
+        max-width: calc(100vw - \${edgeInset * 2}px);
         padding: 0 6px 0 7px;
         border-radius: 999px;
         background: var(--bg);
@@ -347,12 +325,11 @@ export function renderBadgeScript(payload) {
         font-size: 12.5px;
         font-weight: 500;
         line-height: 1;
-        cursor: grab;
+        cursor: pointer;
         user-select: none;
-        touch-action: none;
         transition:
           padding 380ms var(--spring-default),
-          transform 220ms var(--spring-fast),
+          transform 180ms ease,
           border-color 160ms ease,
           background 160ms ease;
       }
@@ -362,9 +339,8 @@ export function renderBadgeScript(payload) {
       .pill:hover {
         border-color: var(--accent);
       }
-      .pill.dragging {
-        cursor: grabbing;
-        transform: scale(1.04);
+      .pill:active {
+        transform: scale(0.97);
       }
       .icon-badge {
         position: relative;
@@ -464,7 +440,9 @@ export function renderBadgeScript(payload) {
         position: absolute;
         right: 0;
         bottom: calc(100% + 10px);
-        width: 276px;
+        width: min(276px, calc(100vw - \${edgeInset * 2}px));
+        max-height: calc(100vh - \${edgeInset * 2 + 48}px);
+        overflow-y: auto;
         padding: 14px;
         border-radius: 18px;
         background: var(--bg);
@@ -483,12 +461,6 @@ export function renderBadgeScript(payload) {
           transform 220ms cubic-bezier(0.4, 0, 1, 1),
           opacity 160ms ease,
           visibility 0s linear 220ms;
-      }
-      .popover.below {
-        bottom: auto;
-        top: calc(100% + 10px);
-        transform-origin: top right;
-        transform: translateY(-10px) scale(0.88);
       }
       .popover.open {
         opacity: 1;
@@ -664,22 +636,12 @@ export function renderBadgeScript(payload) {
     const btnFocus = shadow.getElementById('btn-focus');
     const popHint = shadow.getElementById('pop-hint');
 
-    const applyPos = () => {
-      const rect = pill.getBoundingClientRect();
-      const w = rect.width || (state.minimized ? 36 : 180);
-      const h = rect.height || 36;
-      state.pos = clampPos(state.pos.right, state.pos.bottom, w, h);
-      host.style.right = state.pos.right + 'px';
-      host.style.bottom = state.pos.bottom + 'px';
-      popover.classList.toggle('below', state.pos.bottom > window.innerHeight - 240);
-    };
-
     const syncUI = () => {
       if (state.minimized) state.open = false;
       pill.classList.toggle('minimized', state.minimized);
       pill.title = state.minimized
-        ? payload.label + ' — click to expand, drag to move'
-        : 'Linux Updater — click for details, drag to move';
+        ? payload.label + ' — click to expand'
+        : 'Linux Updater — click for details';
       btnMinimize.tabIndex = state.minimized ? -1 : 0;
 
       const tabBtn = findUpdaterTab();
@@ -688,7 +650,6 @@ export function renderBadgeScript(payload) {
       popover.classList.toggle('open', state.open);
       popover.setAttribute('aria-hidden', String(!state.open));
       pill.setAttribute('aria-expanded', String(state.open));
-      applyPos();
     };
 
     const setMinimized = (next) => {
@@ -698,57 +659,15 @@ export function renderBadgeScript(payload) {
       syncUI();
     };
 
-    let drag = null;
-    pill.addEventListener('pointerdown', (e) => {
+    pill.addEventListener('click', (e) => {
       if (e.target && btnMinimize.contains(e.target)) return;
-      if (e.button !== 0) return;
-      drag = {
-        id: e.pointerId,
-        startX: e.clientX,
-        startY: e.clientY,
-        startRight: state.pos.right,
-        startBottom: state.pos.bottom,
-        moved: false,
-      };
-      pill.setPointerCapture(e.pointerId);
-    });
-
-    pill.addEventListener('pointermove', (e) => {
-      if (!drag || e.pointerId !== drag.id) return;
-      const dx = e.clientX - drag.startX;
-      const dy = e.clientY - drag.startY;
-      if (!drag.moved && Math.hypot(dx, dy) > 5) {
-        drag.moved = true;
-        pill.classList.add('dragging');
-      }
-      if (drag.moved) {
-        const rect = pill.getBoundingClientRect();
-        state.pos = clampPos(
-          drag.startRight - dx,
-          drag.startBottom - dy,
-          rect.width || 36,
-          rect.height || 36
-        );
-        applyPos();
-      }
-    });
-
-    const endDrag = (e) => {
-      if (!drag || e.pointerId !== drag.id) return;
-      const wasMoved = drag.moved;
-      drag = null;
-      pill.classList.remove('dragging');
-      if (wasMoved) {
-        savePos(state.pos);
-      } else if (state.minimized) {
+      if (state.minimized) {
         setMinimized(false);
       } else {
         state.open = !state.open;
         syncUI();
       }
-    };
-    pill.addEventListener('pointerup', endDrag);
-    pill.addEventListener('pointercancel', endDrag);
+    });
 
     pill.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') {
@@ -790,15 +709,12 @@ export function renderBadgeScript(payload) {
         syncUI();
       }
     };
-    const onResize = () => applyPos();
 
     document.addEventListener('pointerdown', onDocDown, true);
     document.addEventListener('keydown', onKeyDown, true);
-    window.addEventListener('resize', onResize);
     host.__cleanup = () => {
       document.removeEventListener('pointerdown', onDocDown, true);
       document.removeEventListener('keydown', onKeyDown, true);
-      window.removeEventListener('resize', onResize);
     };
 
     syncUI();
