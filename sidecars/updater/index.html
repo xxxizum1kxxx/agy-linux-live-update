@@ -1031,6 +1031,7 @@
       <symbol id="i-terminal" viewBox="0 0 24 24"><path d="M20 4H4c-1.11 0-2 .9-2 2v12c0 1.1.89 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.89-2-2-2zm0 14H4V8h16v10zm-2-1h-6v-2h6v2zM7.5 17l-1.41-1.41L8.67 13l-2.59-2.59L7.5 9l4 4-4 4z"/></symbol>
       <symbol id="i-extension" viewBox="0 0 24 24"><path d="M20.5 11H19V7c0-1.1-.9-2-2-2h-4V3.5C13 2.12 11.88 1 10.5 1S8 2.12 8 3.5V5H4c-1.1 0-1.99.9-1.99 2v3.8H3.5c1.49 0 2.7 1.21 2.7 2.7s-1.21 2.7-2.7 2.7H2V20c0 1.1.9 2 2 2h3.8v-1.5c0-1.49 1.21-2.7 2.7-2.7 1.49 0 2.7 1.21 2.7 2.7V22H17c1.1 0 2-.9 2-2v-4h1.5c1.38 0 2.5-1.12 2.5-2.5S21.88 11 20.5 11z"/></symbol>
       <symbol id="i-bell" viewBox="0 0 24 24"><path d="M12 22c1.1 0 2-.9 2-2h-4c0 1.1.89 2 2 2zm6-6v-5c0-3.07-1.64-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68C7.63 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2z"/></symbol>
+      <symbol id="i-badge" viewBox="0 0 24 24"><path d="M19 11h-8v6h8v-6zm4 8V4.98C23 3.88 22.1 3 21 3H3c-1.1 0-2 .88-2 1.98V19c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2zm-2 .02H3V4.97h18v14.05z"/></symbol>
       <symbol id="i-log" viewBox="0 0 24 24"><path d="M14 17H4v2h10v-2zm6-8H4v2h16V9zM4 15h16v-2H4v2zM4 5v2h16V5H4z"/></symbol>
       <symbol id="i-expand" viewBox="0 0 24 24"><path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"/></symbol>
       <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M12 4l-1.41 1.41L16.17 11H4v2h12.17l-5.58 5.59L12 20l8-8z"/></symbol>
@@ -1128,6 +1129,20 @@
             </span>
             <span class="switch">
               <input type="checkbox" role="switch" id="notify-every" />
+              <span class="switch-track" aria-hidden="true"></span>
+              <span class="switch-thumb" aria-hidden="true"><svg class="icon"><use href="#i-check" /></svg></span>
+            </span>
+          </label>
+        </div>
+        <div class="list-item">
+          <label class="list-row">
+            <svg class="icon"><use href="#i-badge" /></svg>
+            <span class="list-copy">
+              <strong>In-app update badge</strong>
+              <span class="one-line">Floating reminder in the corner via CDP</span>
+            </span>
+            <span class="switch">
+              <input type="checkbox" role="switch" id="in-app-badge" checked />
               <span class="switch-track" aria-hidden="true"></span>
               <span class="switch-thumb" aria-hidden="true"><svg class="icon"><use href="#i-check" /></svg></span>
             </span>
@@ -1349,7 +1364,7 @@
         jobStart: 0,
         error: null,
         flash: null, // { kind, text } after a successful update
-        settings: { notifyEveryStartup: false },
+        settings: { notifyEveryStartup: false, inAppBadge: true },
         pluginOpen: false,
         settling: null, // job finished OK; waiting for the follow-up check
         logOpen: false,
@@ -1555,10 +1570,23 @@
       }
 
       function applySettings(next) {
-        state.settings = { notifyEveryStartup: Boolean(next?.notifyEveryStartup) };
-        const toggle = $('notify-every');
-        if (toggle.checked !== state.settings.notifyEveryStartup) {
-          toggle.checked = state.settings.notifyEveryStartup;
+        state.settings = {
+          notifyEveryStartup:
+            next?.notifyEveryStartup !== undefined
+              ? Boolean(next.notifyEveryStartup)
+              : state.settings.notifyEveryStartup,
+          inAppBadge:
+            next?.inAppBadge !== undefined
+              ? Boolean(next.inAppBadge)
+              : state.settings.inAppBadge,
+        };
+        const notifyToggle = $('notify-every');
+        if (notifyToggle.checked !== state.settings.notifyEveryStartup) {
+          notifyToggle.checked = state.settings.notifyEveryStartup;
+        }
+        const badgeToggle = $('in-app-badge');
+        if (badgeToggle.checked !== state.settings.inAppBadge) {
+          badgeToggle.checked = state.settings.inAppBadge;
         }
       }
 
@@ -1819,17 +1847,26 @@
         render();
       });
 
-      $('notify-every').addEventListener('change', async (e) => {
-        const next = { notifyEveryStartup: e.target.checked };
+      async function updateSetting(key, value) {
+        const prev = { ...state.settings };
+        const next = { ...state.settings, [key]: value };
         applySettings(next);
         try {
-          const data = await apiCall('/api/settings', { body: next });
+          const data = await apiCall('/api/settings', { body: { [key]: value } });
           if (data.ok && data.settings) applySettings(data.settings);
         } catch (err) {
-          applySettings({ notifyEveryStartup: !next.notifyEveryStartup });
+          applySettings(prev);
           failed('settings', `Failed to save settings: ${err}`);
           render();
         }
+      }
+
+      $('notify-every').addEventListener('change', (e) => {
+        updateSetting('notifyEveryStartup', e.target.checked);
+      });
+
+      $('in-app-badge').addEventListener('change', (e) => {
+        updateSetting('inAppBadge', e.target.checked);
       });
 
       // ---------- boot ----------
