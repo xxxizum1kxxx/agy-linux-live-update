@@ -130,7 +130,7 @@ When the Sidecar starts, it runs a quiet check and may show a desktop notificati
 - **Notify on every startup** on: always notify at startup, with either "Updates available" or "Up to date".
 - Plugin updates never trigger notifications; they only show as the footer badge.
 - The refresh button in the panel never sends a notification.
-- **In-app update badge** on (default): when Antigravity runs with CDP enabled (the default `--remote-debugging-port=0`), the Sidecar reads `~/.config/Antigravity/DevToolsActivePort` and shows a compact, draggable, dismissible floating reminder pill in the corner of the main window whenever App or CLI updates are available. Click the pill to inspect version details (or focus the panel if open); dismiss hides it until a newer version arrives. If CDP is disabled (`--no-cdp`), the badge is silently skipped and desktop notifications still work.
+- **In-app update badge** on (default): when Antigravity runs with CDP enabled (the default `--remote-debugging-port=0`), the Sidecar reads `~/.config/Antigravity/DevToolsActivePort` and shows a compact, draggable floating reminder pill in the corner of the main window whenever App or CLI updates are available. Click the pill to expand version details (or focus the panel if open), or minimize it into a 36×36 circular icon until a newer version arrives. If CDP is disabled (`--no-cdp`), the badge is silently skipped and desktop notifications still work.
 - Desktop notifications require `notify-send` and a running notification daemon (GNOME, KDE, and XFCE ship one). Without it, checks and the in-app badge still work and only `notify-send` is skipped.
 
 ## Command-line updates
