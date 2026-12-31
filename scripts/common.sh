@@ -12,6 +12,7 @@ CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/antigravity"
 INSTALL_ROOT_HELPER="$_COMMON_DIR/install-root.sh"
 CURL_UA='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
 CLI_INSTALL_URL='https://antigravity.google/cli/install.sh'
+CLI_MANIFEST_BASE_URL='https://antigravity-cli-auto-updater-974169037036.us-central1.run.app'
 PLUGIN_NAME='agy-linux-live-update'
 GITHUB_REPO='xxxizum1kxxx/agy-linux-live-update'
 GITHUB_BRANCH='main'
@@ -23,6 +24,19 @@ detect_rel_arch() {
   case "$arch" in
     x86_64) printf '%s\n' linux-x64 ;;
     aarch64|arm64) printf '%s\n' linux-arm ;;
+    *)
+      echo "Unsupported arch: $arch" >&2
+      return 1
+      ;;
+  esac
+}
+
+detect_cli_platform() {
+  local arch
+  arch=$(uname -m)
+  case "$arch" in
+    x86_64|amd64) printf '%s\n' linux_amd64 ;;
+    aarch64|arm64) printf '%s\n' linux_arm64 ;;
     *)
       echo "Unsupported arch: $arch" >&2
       return 1
@@ -190,13 +204,39 @@ installed_cli_version() {
   fi
 }
 
-latest_cli_version() {
-  curl_get "$DOWNLOAD_PAGE" | python3 -c '
-import sys, re
-html = sys.stdin.read()
-m = re.search(r"title=\"View Antigravity CLI Changelog\">v(\d+\.\d+\.\d+)", html)
-print(m.group(1) if m else "")
+parse_cli_manifest_version() {
+  python3 -c '
+import json, re, sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+ver = str(data.get("version") or "").strip().lstrip("v")
+if re.match(r"^\d+\.\d+\.\d+(?:[.-][0-9A-Za-z]+)*$", ver):
+    print(ver)
 '
+}
+
+latest_cli_version() {
+  local platform ver base discovered
+  platform=$(detect_cli_platform) || return 1
+  base=$CLI_MANIFEST_BASE_URL
+  ver=$(curl_get --connect-timeout 10 "${base}/manifests/${platform}.json" 2>/dev/null | parse_cli_manifest_version || true)
+  if [ -n "$ver" ]; then
+    printf '%s\n' "$ver"
+    return 0
+  fi
+  # Fallback: discover DOWNLOAD_BASE_URL from the official install.sh in case
+  # Google rotates the CLI auto-updater service URL.
+  discovered=$(curl_get --connect-timeout 10 "$CLI_INSTALL_URL" 2>/dev/null | sed -n 's/^[[:space:]]*DOWNLOAD_BASE_URL="\([^"]*\)".*/\1/p' | head -n1 || true)
+  if [ -n "$discovered" ] && [ "$discovered" != "$base" ]; then
+    ver=$(curl_get --connect-timeout 10 "${discovered}/manifests/${platform}.json" 2>/dev/null | parse_cli_manifest_version || true)
+    if [ -n "$ver" ]; then
+      printf '%s\n' "$ver"
+      return 0
+    fi
+  fi
+  return 0
 }
 
 version_gt() {
@@ -248,7 +288,13 @@ remote_plugin_commit_full() {
   curl_get \
     -H 'Accept: application/vnd.github+json' \
     "https://api.github.com/repos/${GITHUB_REPO}/commits/${GITHUB_BRANCH}" \
-    | python3 -c 'import json,sys; print(json.load(sys.stdin).get("sha") or "")'
+    | python3 -c '
+import json, sys
+try:
+    print(json.load(sys.stdin).get("sha") or "")
+except Exception:
+    pass
+'
 }
 
 remote_plugin_commit() {
@@ -265,7 +311,13 @@ remote_plugin_version() {
     ref=$(remote_plugin_commit_full || true)
   fi
   curl_get "https://raw.githubusercontent.com/${GITHUB_REPO}/${ref:-$GITHUB_BRANCH}/plugin.json" \
-    | python3 -c 'import json,sys; print(json.load(sys.stdin).get("version") or "")'
+    | python3 -c '
+import json, sys
+try:
+    print(json.load(sys.stdin).get("version") or "")
+except Exception:
+    pass
+'
 }
 
 install_plugin_from_dir() {
