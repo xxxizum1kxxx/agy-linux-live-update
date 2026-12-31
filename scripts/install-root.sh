@@ -25,6 +25,17 @@ cleanup() {
 }
 trap cleanup EXIT
 
+find_app_binary_name() {
+  local dir=${1:-/opt/antigravity} candidate
+  for candidate in antigravity-app antigravity; do
+    if [ -x "$dir/$candidate" ]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
 list_antigravity_pids() {
   local mode=${1:-all} proc pid cmdline first_arg first_word
   for proc in /proc/[0-9]*; do
@@ -36,7 +47,10 @@ list_antigravity_pids() {
     first_arg=${cmdline%%$'\n'*}
     first_word=${first_arg%% *}
     if [ "$mode" = "main" ]; then
-      [ "$first_word" = "/opt/antigravity/antigravity" ] || continue
+      case "$first_word" in
+        /opt/antigravity/antigravity|/opt/antigravity/antigravity-app) ;;
+        *) continue ;;
+      esac
       case "$cmdline" in
         *"--type="*|*"--import="*) continue ;;
       esac
@@ -144,6 +158,18 @@ WRAP
   cat >>"$tmp_launcher" <<'WRAP'
 CDP_PORT="${ANTIGRAVITY_CDP_PORT-$DEFAULT_CDP_PORT}"
 
+APP_BIN=""
+for candidate in /opt/antigravity/antigravity-app /opt/antigravity/antigravity; do
+  if [ -x "$candidate" ]; then
+    APP_BIN="$candidate"
+    break
+  fi
+done
+if [ -z "$APP_BIN" ]; then
+  echo "error: Antigravity executable not found under /opt/antigravity" >&2
+  exit 1
+fi
+
 has_cdp_arg=0
 for arg in "$@"; do
   case "$arg" in
@@ -162,7 +188,7 @@ if [ "$has_cdp_arg" -eq 0 ]; then
       ;;
     *)
       if [ "$CDP_PORT" -ge 0 ] && [ "$CDP_PORT" -le 65535 ]; then
-        exec /opt/antigravity/antigravity "--remote-debugging-port=$CDP_PORT" "$@"
+        exec "$APP_BIN" "--remote-debugging-port=$CDP_PORT" "$@"
       else
         echo "warning: ignoring out-of-range ANTIGRAVITY_CDP_PORT=$CDP_PORT" >&2
       fi
@@ -170,7 +196,7 @@ if [ "$has_cdp_arg" -eq 0 ]; then
   esac
 fi
 
-exec /opt/antigravity/antigravity "$@"
+exec "$APP_BIN" "$@"
 WRAP
   chmod 755 "$tmp_launcher"
   mv -f "$tmp_launcher" /usr/local/bin/antigravity
@@ -222,7 +248,7 @@ refresh_desktop_caches() {
 }
 
 if [ "${1:-}" = "--configure-launcher" ]; then
-  if [ ! -x /opt/antigravity/antigravity ]; then
+  if ! find_app_binary_name /opt/antigravity >/dev/null 2>&1; then
     echo "Antigravity is not installed under /opt/antigravity" >&2
     exit 1
   fi
@@ -243,8 +269,14 @@ STAGE=$(mktemp -d /opt/.antigravity-stage.XXXXXX)
 
 tar -xzf "$TARBALL" -C "$STAGE"
 SRC=$(find "$STAGE" -mindepth 1 -maxdepth 1 -type d | head -n1)
-test -n "$SRC"
-test -x "$SRC/antigravity"
+if [ -z "$SRC" ]; then
+  echo "Could not find extracted directory inside tarball: $TARBALL" >&2
+  exit 1
+fi
+if ! APP_BIN_NAME=$(find_app_binary_name "$SRC"); then
+  echo "Could not find Antigravity executable (antigravity-app or antigravity) under $SRC" >&2
+  exit 1
+fi
 
 # Stop running Antigravity only after staging succeeds, then atomically swap on
 # the same filesystem (/opt) so /opt/antigravity is never left half-installed.
@@ -258,7 +290,7 @@ fi
 mv "$SRC" /opt/antigravity
 rm -rf "$OLD_BACKUP"
 OLD_BACKUP=""
-chmod 755 /opt/antigravity /opt/antigravity/antigravity
+chmod 755 /opt/antigravity "/opt/antigravity/$APP_BIN_NAME"
 
 if [ -f /opt/antigravity/chrome-sandbox ]; then
   chown root:root /opt/antigravity/chrome-sandbox

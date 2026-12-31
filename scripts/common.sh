@@ -155,9 +155,20 @@ effective_target_cdp_port() {
   printf '%s\n' "$DEFAULT_CDP_PORT"
 }
 
+installed_app_binary() {
+  local candidate
+  for candidate in /opt/antigravity/antigravity-app /opt/antigravity/antigravity; do
+    if [ -x "$candidate" ]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
 launcher_needs_cdp_sync() {
   local explicit=${1:-}
-  [ -x /opt/antigravity/antigravity ] || return 1
+  installed_app_binary >/dev/null 2>&1 || return 1
   local target cur
   target=$(effective_target_cdp_port "$explicit")
   cur=$(installed_cdp_port || true)
@@ -372,7 +383,11 @@ download_app_tarball() {
     return 0
   fi
   echo "Downloading $url" >&2
-  curl -fL -A "$CURL_UA" --connect-timeout 15 --retry 2 --progress-bar -o "$tarball.partial" "$url"
+  if [ -t 2 ]; then
+    curl -fL -A "$CURL_UA" --connect-timeout 15 --retry 2 --progress-bar -o "$tarball.partial" "$url"
+  else
+    curl -fsSL -A "$CURL_UA" --connect-timeout 15 --retry 2 -o "$tarball.partial" "$url"
+  fi
   mv "$tarball.partial" "$tarball"
   printf '%s\n' "$tarball"
 }
