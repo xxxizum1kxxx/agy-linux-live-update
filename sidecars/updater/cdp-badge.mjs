@@ -81,18 +81,62 @@ export function buildBadgePayload(status) {
   };
 }
 
-export function isMainRendererTarget(target) {
+export function resolveHubPorts(env = process.env) {
+  const addr = String(env?.ANTIGRAVITY_LS_ADDRESS || '').trim();
+  const m = /^(?:127\.0\.0\.1|localhost):(\d+)$/.exec(addr);
+  if (!m) return null;
+  const httpPort = Number.parseInt(m[1], 10);
+  if (!(httpPort >= 1 && httpPort <= 65535)) return null;
+  const ports = new Set([httpPort]);
+  try {
+    const daemonFile = join(
+      homedir(),
+      '.gemini',
+      'antigravity',
+      'daemon',
+      `hub_${httpPort}.json`
+    );
+    const hub = JSON.parse(readFileSync(daemonFile, 'utf8'));
+    if (
+      Number.isInteger(hub?.httpsPort) &&
+      hub.httpsPort >= 1 &&
+      hub.httpsPort <= 65535
+    ) {
+      ports.add(hub.httpsPort);
+    }
+  } catch {
+    /* optional daemon metadata */
+  }
+  return ports;
+}
+
+export function isMainRendererTarget(target, options) {
   if (!target || target.type !== 'page') return false;
   if (typeof target.webSocketDebuggerUrl !== 'string' || !target.webSocketDebuggerUrl) {
     return false;
   }
-  const url = String(target.url || '');
-  if (!/^https:\/\/(127\.0\.0\.1|localhost):\d+\//.test(url)) return false;
+  let parsed;
+  try {
+    parsed = new URL(String(target.url || ''));
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+  if (parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') {
+    return false;
+  }
+  const port = Number.parseInt(parsed.port, 10);
+  if (!(port >= 1 && port <= 65535)) return false;
+  const allowedPorts =
+    options && typeof options === 'object' && 'allowedPorts' in options
+      ? options.allowedPorts
+      : resolveHubPorts();
+  if (allowedPorts && !allowedPorts.has(port)) return false;
   const title = String(target.title || '');
   return (
     title === 'Antigravity' ||
     title.endsWith(' - Antigravity') ||
-    /^https:\/\/(127\.0\.0\.1|localhost):\d+\/(c\/|$|\?)/.test(url)
+    /^\/(c\/|$)/.test(parsed.pathname)
   );
 }
 
@@ -103,7 +147,10 @@ async function listMainRendererTargets(port, timeoutMs = 2000) {
   if (!res.ok) return [];
   const targets = await res.json();
   if (!Array.isArray(targets)) return [];
-  return targets.filter(isMainRendererTarget);
+  const allowedPorts = resolveHubPorts();
+  return targets.filter((target) =>
+    isMainRendererTarget(target, { allowedPorts })
+  );
 }
 
 function evalOnTarget(wsUrl, expression, timeoutMs = 2500) {
@@ -589,7 +636,9 @@ export function renderBadgeScript(payload) {
       .replace(/"/g, '&quot;');
 
     const findUpdaterTab = () =>
-      document.querySelector('button[title="Linux Updater"]');
+      document.querySelector(
+        'button[title="Linux Updater"], button[aria-label="Linux Updater"]'
+      );
 
     const rowsHtml = payload.items.map((it) => \`
       <div class="pop-item">
@@ -756,7 +805,9 @@ export async function syncInAppBadge(status, { enabled = true } = {}) {
     })
   );
 
-  return { ok: okCount > 0, targets: okCount };
+  return okCount > 0
+    ? { ok: true, targets: okCount }
+    : { ok: false, targets: 0, reason: 'eval-failed' };
 }
 
 export async function clearInAppBadge() {

@@ -101,18 +101,29 @@ function writeSettings(patch = {}) {
 }
 
 let lastKnownStatus = null;
+let lastBadgeWarnReason = '';
 
 function syncBadgeBestEffort(status = lastKnownStatus) {
   if (status) lastKnownStatus = status;
   const settings = readSettings();
-  syncInAppBadge(lastKnownStatus, { enabled: settings.inAppBadge }).catch(
-    (err) => {
+  syncInAppBadge(lastKnownStatus, { enabled: settings.inAppBadge })
+    .then((res) => {
+      if (res?.ok || !settings.inAppBadge || !hasUpdates(lastKnownStatus)) {
+        lastBadgeWarnReason = '';
+        return;
+      }
+      const reason = res?.reason || 'unknown';
+      if (reason !== lastBadgeWarnReason) {
+        lastBadgeWarnReason = reason;
+        console.warn('[linux-updater] in-app badge skipped:', reason);
+      }
+    })
+    .catch((err) => {
       console.warn(
         '[linux-updater] in-app badge sync failed:',
         err?.message || err
       );
-    }
-  );
+    });
 }
 
 // Plugin self-updates are intentionally excluded: they only surface as a
