@@ -38,7 +38,7 @@
 ## Features
 
 - **FHS install** of the official Linux tarball to `/opt/antigravity`, with launcher, `.desktop` entry, and multi-size icons for GNOME, KDE, and XFCE.
-- **Update checks** for the desktop App and the `agy` CLI against the official download page.
+- **Update checks** for the desktop App (official download page) and the `agy` CLI (official CLI release manifest).
 - **Sidecar panel** inside Antigravity: per-item update buttons, confirmation dialogs, progress, and an activity log.
 - **Desktop notifications** (`notify-send`) when App or CLI updates are available at startup.
 - **Plugin self-update** from this GitHub repository, shown as a badge in the panel footer.
@@ -120,7 +120,7 @@ PY
 - **Notify on every startup** and **In-app update badge** switches, plus a collapsible **Activity log**. When something fails, the log row's subtitle turns red.
 - **Footer**: the plugin version and commit. A dot on the puzzle icon means a newer plugin is on GitHub; click the icon to open the plugin panel and update from there.
 
-Clicks and state changes never resize the layout. The panel opens immediately with live local versions overlaid on the cached remote status, then refreshes from remote in the background. Updating the Desktop App from the panel automatically reopens Antigravity after `pkexec` completes.
+Clicks and state changes never resize the layout. The panel opens immediately with live local versions overlaid on the cached remote status, then refreshes from remote in the background. Updating the Desktop App from the panel asks for `pkexec` and stages the build first, then closes and automatically reopens Antigravity once installation completes.
 
 ### Background check and desktop notifications
 
