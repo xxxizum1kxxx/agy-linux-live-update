@@ -347,6 +347,14 @@ function execFileOutput(file, args, timeoutMs = 3000) {
   });
 }
 
+function execFileOk(file, args, timeoutMs = 2000) {
+  return new Promise((resolve) => {
+    execFile(file, args, { timeout: timeoutMs, env: process.env }, (err) => {
+      resolve(!err);
+    });
+  });
+}
+
 // Mirrors installed_app_version() in scripts/common.sh without spawning Python.
 function readAppVersionFromAsar(asarPath = '/opt/antigravity/resources/app.asar') {
   let fd;
@@ -704,36 +712,85 @@ function recoverDetachedJobs() {
   }
 }
 
-function runAppUpdateDetached() {
-  return new Promise((resolve) => {
-    const { log, exit } = detachedJobPaths('app');
-    rmSync(exit, { force: true });
-    // Keep the command line free of "/opt/antigravity/antigravity" so
-    // install_app_from_tarball's `pkill -f` never kills this wrapper.
-    const launcher = '/usr/local/bin/antigravity';
-    const script = [
-      'bash "$1" update-app --yes >"$2" 2>&1; code=$?',
-      'echo "$code" >"$3"',
-      'if [ "$code" -eq 0 ] && [ -x "$4" ] && grep -q "^App updated\\." "$2"; then',
-      '  echo "Relaunching Antigravity..." >>"$2"',
-      '  (',
-      '    unset ELECTRON_RUN_AS_NODE ANTIGRAVITY_LS_ADDRESS ANTIGRAVITY_CSRF_TOKEN \\',
-      '      ANTIGRAVITY_SIDECAR_WEB_PORT ANTIGRAVITY_SIDECAR_UI_TOKEN \\',
-      '      ANTIGRAVITY_EXECUTABLE_DATA_DIR ANTIGRAVITY_AGENTAPI_EXE',
-      '    if command -v setsid >/dev/null 2>&1; then',
-      '      setsid -f "$4" </dev/null >/dev/null 2>&1',
-      '    else',
-      '      nohup "$4" </dev/null >/dev/null 2>&1 &',
-      '    fi',
-      '  )',
-      'fi',
-      'exit "$code"',
-    ].join('\n');
-    const child = spawn(
-      'bash',
-      ['-c', script, 'bash', CORE, log, exit, launcher],
-      { detached: true, stdio: 'ignore', env: process.env }
+const SIDECAR_STRIP_ENV = [
+  'ELECTRON_RUN_AS_NODE',
+  'ANTIGRAVITY_LS_ADDRESS',
+  'ANTIGRAVITY_CSRF_TOKEN',
+  'ANTIGRAVITY_SIDECAR_WEB_PORT',
+  'ANTIGRAVITY_SIDECAR_UI_TOKEN',
+  'ANTIGRAVITY_EXECUTABLE_DATA_DIR',
+  'ANTIGRAVITY_AGENTAPI_EXE',
+];
+
+function sanitizedDetachedEnv() {
+  const env = { ...process.env };
+  for (const key of SIDECAR_STRIP_ENV) {
+    delete env[key];
+  }
+  return env;
+}
+
+let systemdScopePromise = null;
+function canUseSystemdUserScope() {
+  if (!systemdScopePromise) {
+    systemdScopePromise = execFileOk(
+      'systemd-run',
+      ['--user', '--scope', '--collect', '-q', 'true'],
+      2000
     );
+  }
+  return systemdScopePromise;
+}
+
+// Launch detached helpers outside Antigravity's transient systemd scope
+// (KillMode=control-group) so closing Antigravity never kills pkexec or the
+// post-update relaunch wrapper.
+async function spawnDetachedBash(script, args) {
+  const env = sanitizedDetachedEnv();
+  if (await canUseSystemdUserScope()) {
+    return spawn(
+      'systemd-run',
+      ['--user', '--scope', '--collect', '-q', 'bash', '-c', script, 'bash', ...args],
+      { detached: true, stdio: 'ignore', env }
+    );
+  }
+  return spawn('bash', ['-c', script, 'bash', ...args], {
+    detached: true,
+    stdio: 'ignore',
+    env,
+  });
+}
+
+async function runAppUpdateDetached() {
+  const { log, exit } = detachedJobPaths('app');
+  rmSync(exit, { force: true });
+  const launcher = '/usr/local/bin/antigravity';
+  const script = [
+    'bash "$1" update-app --yes >"$2" 2>&1; code=$?',
+    'echo "$code" >"$3"',
+    'if [ "$code" -eq 0 ] && [ -x "$4" ] && grep -q "^App updated\\." "$2"; then',
+    '  echo "Relaunching Antigravity..." >>"$2"',
+    '  (',
+    '    unset ELECTRON_RUN_AS_NODE ANTIGRAVITY_LS_ADDRESS ANTIGRAVITY_CSRF_TOKEN \\',
+    '      ANTIGRAVITY_SIDECAR_WEB_PORT ANTIGRAVITY_SIDECAR_UI_TOKEN \\',
+    '      ANTIGRAVITY_EXECUTABLE_DATA_DIR ANTIGRAVITY_AGENTAPI_EXE',
+    '    if command -v systemd-run >/dev/null 2>&1 && systemd-run --user --scope --collect -q true >/dev/null 2>&1; then',
+    '      if command -v setsid >/dev/null 2>&1; then',
+    '        setsid -f systemd-run --user --scope --collect -q "$4" </dev/null >/dev/null 2>&1',
+    '      else',
+    '        nohup systemd-run --user --scope --collect -q "$4" </dev/null >/dev/null 2>&1 &',
+    '      fi',
+    '    elif command -v setsid >/dev/null 2>&1; then',
+    '      setsid -f "$4" </dev/null >/dev/null 2>&1',
+    '    else',
+    '      nohup "$4" </dev/null >/dev/null 2>&1 &',
+    '    fi',
+    '  )',
+    'fi',
+    'exit "$code"',
+  ].join('\n');
+  const child = await spawnDetachedBash(script, [CORE, log, exit, launcher]);
+  return new Promise((resolve) => {
     child.on('error', (err) => resolve({ ok: false, code: 1, log: String(err) }));
     child.on('close', (code) => {
       rmSync(exit, { force: true });
@@ -742,27 +799,27 @@ function runAppUpdateDetached() {
   });
 }
 
-function runPluginUpdateDetached() {
+async function runPluginUpdateDetached() {
+  const { log, exit } = detachedJobPaths('plugin');
+  rmSync(exit, { force: true });
+  let runner;
+  try {
+    runner = mkdtempSync(join(tmpdir(), 'linux-updater-'));
+    cpSync(join(PLUGIN_ROOT, 'scripts'), join(runner, 'scripts'), { recursive: true });
+    cpSync(join(PLUGIN_ROOT, 'plugin.json'), join(runner, 'plugin.json'));
+  } catch (err) {
+    return { ok: false, code: 1, log: `Failed to stage updater: ${err}` };
+  }
+  const script =
+    'bash "$1" update-plugin --yes >"$2" 2>&1; code=$?; ' +
+    'echo "$code" >"$3"; rm -rf "$4"; exit "$code"';
+  const child = await spawnDetachedBash(script, [
+    join(runner, 'scripts', 'update-core.sh'),
+    log,
+    exit,
+    runner,
+  ]);
   return new Promise((resolve) => {
-    const { log, exit } = detachedJobPaths('plugin');
-    rmSync(exit, { force: true });
-    let runner;
-    try {
-      runner = mkdtempSync(join(tmpdir(), 'linux-updater-'));
-      cpSync(join(PLUGIN_ROOT, 'scripts'), join(runner, 'scripts'), { recursive: true });
-      cpSync(join(PLUGIN_ROOT, 'plugin.json'), join(runner, 'plugin.json'));
-    } catch (err) {
-      resolve({ ok: false, code: 1, log: `Failed to stage updater: ${err}` });
-      return;
-    }
-    const script =
-      'bash "$1" update-plugin --yes >"$2" 2>&1; code=$?; ' +
-      'echo "$code" >"$3"; rm -rf "$4"; exit "$code"';
-    const child = spawn(
-      'bash',
-      ['-c', script, 'bash', join(runner, 'scripts', 'update-core.sh'), log, exit, runner],
-      { detached: true, stdio: 'ignore', env: process.env }
-    );
     child.on('error', (err) => resolve({ ok: false, code: 1, log: String(err) }));
     child.on('close', (code) => {
       // Still alive: report directly and consume the exit marker.

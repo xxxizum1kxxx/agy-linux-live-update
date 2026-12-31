@@ -320,7 +320,7 @@ download_app_tarball() {
     return 0
   fi
   echo "Downloading $url" >&2
-  curl -fL -A "$CURL_UA" --progress-bar -o "$tarball.partial" "$url"
+  curl -fL -A "$CURL_UA" --connect-timeout 15 --retry 2 --progress-bar -o "$tarball.partial" "$url"
   mv "$tarball.partial" "$tarball"
   printf '%s\n' "$tarball"
 }
@@ -331,9 +331,9 @@ install_app_from_tarball() {
     echo "pkexec not found; cannot install system-wide to /opt" >&2
     return 1
   fi
-  # Stop running app before replacing /opt (best-effort).
-  pkill -f '/opt/antigravity/antigravity' 2>/dev/null || true
-  sleep 1
+  # Keep running Antigravity alive until pkexec succeeds and install-root.sh
+  # finishes staging/verifying the new build, so canceling pkexec never kills
+  # the app and GNOME/systemd scope teardown cannot kill pkexec mid-prompt.
   if [ -n "$cdp_port" ]; then
     pkexec "$INSTALL_ROOT_HELPER" "$tarball" "$build" "$cdp_port"
   else

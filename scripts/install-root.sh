@@ -10,12 +10,74 @@ umask 022
 DEFAULT_CDP_PORT=0
 ICON_SIZES=(16 24 32 48 64 128 256 512)
 STAGE=""
+OLD_BACKUP=""
 cleanup() {
   if [ -n "$STAGE" ]; then
     rm -rf "$STAGE"
   fi
+  if [ -n "$OLD_BACKUP" ] && [ -e "$OLD_BACKUP" ]; then
+    if [ ! -e /opt/antigravity ]; then
+      mv "$OLD_BACKUP" /opt/antigravity 2>/dev/null || true
+    else
+      rm -rf "$OLD_BACKUP" 2>/dev/null || true
+    fi
+  fi
 }
 trap cleanup EXIT
+
+list_antigravity_pids() {
+  local mode=${1:-all} proc pid cmdline first_arg first_word
+  for proc in /proc/[0-9]*; do
+    pid=${proc#/proc/}
+    [ "$pid" = "$$" ] && continue
+    [ -r "$proc/cmdline" ] || continue
+    cmdline=$(tr '\0' '\n' <"$proc/cmdline" 2>/dev/null || true)
+    [ -n "$cmdline" ] || continue
+    first_arg=${cmdline%%$'\n'*}
+    first_word=${first_arg%% *}
+    if [ "$mode" = "main" ]; then
+      [ "$first_word" = "/opt/antigravity/antigravity" ] || continue
+      case "$cmdline" in
+        *"--type="*|*"--import="*) continue ;;
+      esac
+    else
+      case "$first_word" in
+        /opt/antigravity/*) ;;
+        *) continue ;;
+      esac
+    fi
+    printf '%s\n' "$pid"
+  done
+}
+
+stop_running_antigravity() {
+  local pids=() i
+  # Signal only top-level Electron main processes first so Chromium shuts down
+  # GPU/renderer/language_server cleanly without triggering GPU crash dumps.
+  mapfile -t pids < <(list_antigravity_pids main)
+  if [ "${#pids[@]}" -gt 0 ]; then
+    kill -TERM "${pids[@]}" 2>/dev/null || true
+  fi
+
+  for ((i = 0; i < 40; i++)); do
+    mapfile -t pids < <(list_antigravity_pids all)
+    if [ "${#pids[@]}" -eq 0 ]; then
+      return 0
+    fi
+    sleep 0.2
+  done
+
+  mapfile -t pids < <(list_antigravity_pids all)
+  if [ "${#pids[@]}" -gt 0 ]; then
+    kill -TERM "${pids[@]}" 2>/dev/null || true
+    sleep 1
+    mapfile -t pids < <(list_antigravity_pids all)
+    if [ "${#pids[@]}" -gt 0 ]; then
+      kill -KILL "${pids[@]}" 2>/dev/null || true
+      sleep 0.2
+    fi
+  fi
+}
 
 normalize_cdp_port() {
   local raw=${1:-}
@@ -176,16 +238,27 @@ BUILD_ID=${2:?build-id required}
 # Resolve CDP port before replacing /opt/antigravity so an existing .cdp-port
 # is preserved across updates when no explicit port argument is given.
 CDP_PORT=$(resolve_cdp_port "${3:-}")
-STAGE=$(mktemp -d /tmp/antigravity-stage.XXXXXX)
+mkdir -p /opt
+STAGE=$(mktemp -d /opt/.antigravity-stage.XXXXXX)
 
 tar -xzf "$TARBALL" -C "$STAGE"
 SRC=$(find "$STAGE" -mindepth 1 -maxdepth 1 -type d | head -n1)
 test -n "$SRC"
 test -x "$SRC/antigravity"
 
-rm -rf /opt/antigravity
+# Stop running Antigravity only after staging succeeds, then atomically swap on
+# the same filesystem (/opt) so /opt/antigravity is never left half-installed.
+stop_running_antigravity
+
+OLD_BACKUP="/opt/.antigravity-old.$$"
+rm -rf "$OLD_BACKUP"
+if [ -e /opt/antigravity ]; then
+  mv /opt/antigravity "$OLD_BACKUP"
+fi
 mv "$SRC" /opt/antigravity
-chmod 755 /opt/antigravity/antigravity
+rm -rf "$OLD_BACKUP"
+OLD_BACKUP=""
+chmod 755 /opt/antigravity /opt/antigravity/antigravity
 
 if [ -f /opt/antigravity/chrome-sandbox ]; then
   chown root:root /opt/antigravity/chrome-sandbox

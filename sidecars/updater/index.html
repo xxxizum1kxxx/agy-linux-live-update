@@ -1071,7 +1071,7 @@
             <div class="collapse-inner">
               <div class="slot-stack">
                 <div class="slot-layer" data-role="action" inert><div class="card-action-row">
-                <span class="hint">Quits Antigravity and asks for pkexec</span>
+                <span class="hint">Asks for pkexec, then restarts App</span>
                 <button type="button" class="btn tertiary state-layer" id="btn-app">
                   <svg class="icon sm"><use href="#i-download" /></svg>Update
                 </button>
@@ -1367,6 +1367,7 @@
         settings: { notifyEveryStartup: false, inAppBadge: true },
         pluginOpen: false,
         settling: null, // job finished OK; waiting for the follow-up check
+        restarting: false, // App update closed the Sidecar to swap /opt and relaunch
         logOpen: false,
       };
       let jobTimer = null;
@@ -1430,7 +1431,7 @@
         const loaded = Boolean(state.status);
         // Stay in "busy" through the follow-up check so the slot does not
         // flash the Update button again before it collapses.
-        const busy = state.job === kind || state.settling === kind;
+        const busy = state.job === kind || state.settling === kind || (kind === 'app' && state.restarting);
         const available = Boolean(info?.updateAvailable);
         const cardState = !loaded ? 'loading' : busy ? 'busy' : available ? 'update' : 'ok';
         root.dataset.state = cardState;
@@ -1456,7 +1457,7 @@
         setLayer(q('action'), loaded && available && !busy);
         setLayer(q('progress'), busy);
         const btn = q('action').querySelector('.btn');
-        if (btn) btn.disabled = Boolean(state.job) || state.checking;
+        if (btn) btn.disabled = Boolean(state.job) || state.checking || state.restarting;
       }
 
       function setLayer(el, on) {
@@ -1465,7 +1466,7 @@
       }
 
       function render() {
-        const { status, checking, job, settling, error, flash } = state;
+        const { status, checking, job, settling, restarting, error, flash } = state;
         const app = status?.app || {};
         const cli = status?.cli || {};
         const plugin = status?.plugin || {};
@@ -1475,9 +1476,13 @@
         const pending = (app.updateAvailable ? 1 : 0) + (tracked && cli.updateAvailable ? 1 : 0);
         const activeJob = job || settling;
         let heroState, text;
-        if (activeJob || checking) {
+        if (activeJob || checking || restarting) {
           heroState = 'busy';
-          text = activeJob ? JOBS[activeJob].running : 'Checking for updates…';
+          text = restarting
+            ? 'Restarting Antigravity…'
+            : activeJob
+              ? JOBS[activeJob].running
+              : 'Checking for updates…';
         } else if (error) {
           heroState = 'error';
           text = {
@@ -1500,10 +1505,10 @@
         // Second header line is always present (nbsp placeholder) so the
         // header keeps a constant height.
         let meta = '\u00a0';
-        if (activeJob) meta = `Started ${fmtChecked(new Date(state.jobStart).toISOString())}`;
+        if (activeJob || restarting) meta = `Started ${fmtChecked(new Date(state.jobStart).toISOString())}`;
         else if (state.checkedAt) meta = `Last checked ${fmtChecked(state.checkedAt)}`;
         $('hero-meta').textContent = meta;
-        $('btn-check').disabled = Boolean(activeJob) || checking;
+        $('btn-check').disabled = Boolean(activeJob) || checking || restarting;
 
         // Cards
         renderItem($('app-card'), 'app', {
@@ -1645,6 +1650,7 @@
       async function check({ keepLog = false } = {}) {
         if (state.checking || state.job) return;
         state.checking = true;
+        state.restarting = false;
         state.error = null;
         render();
         try {
@@ -1669,9 +1675,10 @@
       }
 
       async function runJob(kind) {
-        if (state.job || state.checking) return;
+        if (state.job || state.checking || state.restarting) return;
         state.job = kind;
         state.jobStart = Date.now();
+        state.restarting = false;
         state.error = null;
         state.flash = null;
         setLog(`${JOBS[kind].running}`);
@@ -1685,13 +1692,17 @@
           ok = Boolean(data.ok);
           if (!ok) failed('job', data.error || `${JOBS[kind].running.replace('…', '')} failed (code ${data.code ?? '?'})`);
         } catch (err) {
-          // App updates close Antigravity; plugin updates restart this Sidecar.
-          failed('job', kind === 'plugin'
-            ? 'Lost connection while the plugin was being replaced. Restart Antigravity; the result will show in the Activity log.'
-            : kind === 'app'
-              ? 'Antigravity is closing to apply the update. It will reopen automatically after pkexec completes.'
+          // App updates close Antigravity only after pkexec succeeds and stages
+          // the new build; a dropped connection here means restart is underway.
+          if (kind === 'app') {
+            state.restarting = true;
+            setLog('Antigravity is closing to apply the update and will reopen automatically.');
+          } else {
+            failed('job', kind === 'plugin'
+              ? 'Lost connection while the plugin was being replaced. Restart Antigravity; the result will show in the Activity log.'
               : String(err));
-          setLog(String(err));
+            setLog(String(err));
+          }
         } finally {
           clearInterval(jobTimer);
           jobTimer = null;
@@ -1791,7 +1802,7 @@
           body: 'Downloads the official tarball and installs it to /opt/antigravity.',
           from: fmtVersion(app.localVersion, app.localBuildId),
           to: fmtVersion(app.remoteVersion, app.remoteBuildId),
-          note: 'Antigravity will quit, pkexec will ask for your password, and Antigravity will reopen automatically when done.',
+          note: 'pkexec will ask for your password, then Antigravity will quit and reopen automatically when done.',
           confirm: 'Update',
         });
         if (ok) runJob('app');
